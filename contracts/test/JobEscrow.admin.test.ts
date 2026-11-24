@@ -139,6 +139,7 @@ describe("JobEscrow: admin and employer role", function () {
 
       expect(writeFunctions.sort()).to.deep.equal(
         [
+          // stage 3
           "acceptAdmin",
           "acceptHire",
           "cancelJob",
@@ -150,6 +151,12 @@ describe("JobEscrow: admin and employer role", function () {
           "revokeEmployer",
           "transferAdmin",
           "withdrawOffer",
+          // stage 4
+          "agreeCancellation",
+          "approveCompletion",
+          "claimPayment",
+          "rejectCancellation",
+          "requestCancellation",
         ].sort(),
       );
     });

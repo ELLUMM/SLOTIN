@@ -7,10 +7,16 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 /// @title JobEscrow
 /// @notice Holds each job's wage in escrow and moves it only according to fixed rules.
-/// @dev Stage 3 scope: employer role management, job creation with deposit, hiring offers,
-///      and pre-hire closing (cancel / expire). Post-hire flows are added in later stages.
+/// @dev Implemented so far (stages 3-4): employer role management, job creation with deposit,
+///      hiring offers, pre-hire closing (cancel / expire), mutual cancellation after hiring,
+///      completion approval and timeout claim. Dispute and settlement are added in stage 5.
 ///      There is no admin withdrawal, sweep, pause or upgrade path. Funds can only go to the
 ///      job's own employer or worker.
+///
+///      Time windows for a HIRED job (deadline = workEnd + DISPUTE_WINDOW):
+///        mutual cancellation   now < workStart
+///        approveCompletion     workEnd <= now < deadline
+///        claimPayment          deadline <= now
 contract JobEscrow is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -23,21 +29,21 @@ contract JobEscrow is ReentrancyGuard {
         FUNDED, // wage deposited, no worker offered
         OFFERED, // offer sent to a worker, waiting for acceptance
         HIRED, // worker accepted; unilateral cancel/refund no longer possible
-        DISPUTED, // reserved for a later stage
-        PAID, // reserved for a later stage
-        CANCELLED, // closed and refunded to employer
-        REFUNDED // reserved for a later stage
+        DISPUTED, // reserved for stage 5 (funds frozen)
+        PAID, // wage paid to the worker
+        CANCELLED, // closed and refunded to employer (pre-hire or mutual cancellation)
+        REFUNDED // reserved for stage 5 (dispute settled as refund)
     }
 
     enum CompletionType {
         NONE,
-        NORMAL, // reserved for a later stage
-        TIMEOUT, // reserved for a later stage
-        DISPUTE_PAID, // reserved for a later stage
-        DISPUTE_REFUNDED, // reserved for a later stage
+        NORMAL, // employer approved completion
+        TIMEOUT, // worker claimed after the deadline without employer response
+        DISPUTE_PAID, // reserved for stage 5
+        DISPUTE_REFUNDED, // reserved for stage 5
         CANCELLED_BY_EMPLOYER, // employer cancelled before work start without a hired worker
         EXPIRED, // work start passed without a hired worker
-        CANCELLED_MUTUAL // reserved for a later stage
+        CANCELLED_MUTUAL // both parties agreed to cancel before work start
     }
 
     struct Job {
@@ -48,7 +54,12 @@ contract JobEscrow is ReentrancyGuard {
         address worker; // offered worker (OFFERED) or hired worker (HIRED and later); zero otherwise
         uint64 workEnd;
         uint256 wage;
+        address cancelRequester; // pending mutual-cancellation requester; void once now >= workStart
+        uint64 cancelNonce; // version of the latest cancellation request (incremented on each request)
     }
+
+    /// @notice Employer response window after work end. Fixed; there is no setter.
+    uint256 public constant DISPUTE_WINDOW = 72 hours;
 
     // ---------------------------------------------------------------------
     // Storage
@@ -78,6 +89,8 @@ contract JobEscrow is ReentrancyGuard {
     event OfferWithdrawn(uint256 indexed jobId, address indexed employer, address indexed worker);
     event OfferRejected(uint256 indexed jobId, address indexed employer, address indexed worker);
     event WorkerHired(uint256 indexed jobId, address indexed employer, address indexed worker);
+    event CancellationRequested(uint256 indexed jobId, address indexed requester, uint64 nonce);
+    event CancellationRejected(uint256 indexed jobId, address indexed requester, address indexed rejecter, uint64 nonce);
 
     /// @notice Emitted exactly once per job when it reaches a final state and funds leave escrow.
     event JobFinalized(
@@ -109,6 +122,15 @@ contract JobEscrow is ReentrancyGuard {
     error InvalidStatus(uint256 jobId, Status current);
     error WorkAlreadyStarted(uint256 jobId);
     error WorkNotStarted(uint256 jobId);
+    error WorkNotEnded(uint256 jobId);
+    error DeadlinePassed(uint256 jobId);
+    error DeadlineNotReached(uint256 jobId);
+    error NotJobWorker(uint256 jobId);
+    error NotJobParty(uint256 jobId);
+    error CancellationAlreadyPending(uint256 jobId);
+    error NoPendingCancellation(uint256 jobId);
+    error NotCancellationCounterparty(uint256 jobId);
+    error CancellationNonceMismatch(uint256 jobId, uint64 current, uint64 provided);
 
     // ---------------------------------------------------------------------
     // Constructor
@@ -182,7 +204,9 @@ contract JobEscrow is ReentrancyGuard {
             completionType: CompletionType.NONE,
             worker: address(0),
             workEnd: workEnd,
-            wage: wage
+            wage: wage,
+            cancelRequester: address(0),
+            cancelNonce: 0
         });
 
         uint256 balanceBefore = token.balanceOf(address(this));
@@ -269,12 +293,90 @@ contract JobEscrow is ReentrancyGuard {
     }
 
     // ---------------------------------------------------------------------
+    // Mutual cancellation after hiring (before work start only; no role check)
+    // ---------------------------------------------------------------------
+
+    /// @notice Either party requests cancellation. The request cannot be withdrawn by the requester.
+    ///         Only one request can be pending per job. It becomes void once work starts.
+    function requestCancellation(uint256 jobId) external {
+        Job storage job = _existingJob(jobId);
+        _requireParty(jobId, job);
+        _requireStatus(jobId, job, Status.HIRED);
+        _requireBeforeStart(jobId, job);
+        if (job.cancelRequester != address(0)) revert CancellationAlreadyPending(jobId);
+
+        uint64 nonce = job.cancelNonce + 1;
+        job.cancelNonce = nonce;
+        job.cancelRequester = msg.sender;
+        emit CancellationRequested(jobId, msg.sender, nonce);
+    }
+
+    /// @notice The counterparty agrees to request `nonce`: the job is cancelled and the full wage is refunded to the employer.
+    /// @dev `nonce` must match the pending request, so a response meant for an earlier request cannot apply to a newer one.
+    function agreeCancellation(uint256 jobId, uint64 nonce) external nonReentrant {
+        Job storage job = _existingJob(jobId);
+        _requireCancellationCounterparty(jobId, job, nonce);
+
+        _finalize(jobId, job, Status.CANCELLED, CompletionType.CANCELLED_MUTUAL, job.employer);
+    }
+
+    /// @notice The counterparty rejects: the request is cleared and the job stays HIRED. Either party may request again.
+    function rejectCancellation(uint256 jobId, uint64 nonce) external {
+        Job storage job = _existingJob(jobId);
+        _requireCancellationCounterparty(jobId, job, nonce);
+
+        address requester = job.cancelRequester;
+        job.cancelRequester = address(0);
+        emit CancellationRejected(jobId, requester, msg.sender, nonce);
+    }
+
+    // ---------------------------------------------------------------------
+    // Completion and payment (HIRED only, so a future DISPUTED job is excluded)
+    // ---------------------------------------------------------------------
+
+    /// @notice Employer approves completion within [workEnd, deadline); the full wage goes to the worker.
+    function approveCompletion(uint256 jobId) external nonReentrant {
+        Job storage job = _existingJob(jobId);
+        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        _requireStatus(jobId, job, Status.HIRED);
+        if (block.timestamp < job.workEnd) revert WorkNotEnded(jobId);
+        if (block.timestamp >= _deadline(job)) revert DeadlinePassed(jobId);
+
+        _finalize(jobId, job, Status.PAID, CompletionType.NORMAL, job.worker);
+    }
+
+    /// @notice Worker claims the full wage once the deadline passes without approval or dispute.
+    function claimPayment(uint256 jobId) external nonReentrant {
+        Job storage job = _existingJob(jobId);
+        if (msg.sender != job.worker) revert NotJobWorker(jobId);
+        _requireStatus(jobId, job, Status.HIRED);
+        if (block.timestamp < _deadline(job)) revert DeadlineNotReached(jobId);
+
+        _finalize(jobId, job, Status.PAID, CompletionType.TIMEOUT, job.worker);
+    }
+
+    // ---------------------------------------------------------------------
     // Views
     // ---------------------------------------------------------------------
 
     /// @notice Returns the job. A non-existent job returns a zeroed struct with status NONE.
+    /// @dev `cancelRequester` is the stored value; use pendingCancellationRequester() for the effective one.
     function getJob(uint256 jobId) external view returns (Job memory) {
         return _jobs[jobId];
+    }
+
+    /// @notice workEnd + DISPUTE_WINDOW. Approval is allowed before it, the timeout claim at or after it.
+    /// @dev Computed in uint256 so it cannot overflow for any uint64 workEnd.
+    function paymentDeadline(uint256 jobId) external view returns (uint256) {
+        return _deadline(_existingJob(jobId));
+    }
+
+    /// @notice The requester of a cancellation that can still be answered, or address(0)
+    ///         if there is none (not HIRED, no request, or work already started).
+    function pendingCancellationRequester(uint256 jobId) external view returns (address) {
+        Job storage job = _jobs[jobId];
+        if (job.status != Status.HIRED || block.timestamp >= job.workStart) return address(0);
+        return job.cancelRequester;
     }
 
     // ---------------------------------------------------------------------
@@ -298,13 +400,47 @@ contract JobEscrow is ReentrancyGuard {
         if (block.timestamp >= job.workStart) revert WorkAlreadyStarted(jobId);
     }
 
-    /// @dev Effects before interaction: state is final before tokens move.
-    function _closePreHire(uint256 jobId, Job storage job, CompletionType completionType) private {
-        job.status = Status.CANCELLED;
-        job.completionType = completionType;
-        job.worker = address(0); // an unaccepted offer is not a hire
+    function _requireParty(uint256 jobId, Job storage job) private view {
+        if (msg.sender != job.employer && msg.sender != job.worker) revert NotJobParty(jobId);
+    }
 
-        emit JobFinalized(jobId, job.employer, address(0), Status.CANCELLED, completionType, job.employer, job.wage);
-        token.safeTransfer(job.employer, job.wage);
+    /// @dev Shared checks for answering a cancellation request: HIRED, before start,
+    ///      a pending request exists, the caller is the requester's counterparty, and the nonce matches.
+    function _requireCancellationCounterparty(uint256 jobId, Job storage job, uint64 nonce) private view {
+        _requireParty(jobId, job);
+        _requireStatus(jobId, job, Status.HIRED);
+        _requireBeforeStart(jobId, job);
+        address requester = job.cancelRequester;
+        if (requester == address(0)) revert NoPendingCancellation(jobId);
+        if (msg.sender == requester) revert NotCancellationCounterparty(jobId);
+        if (nonce != job.cancelNonce) revert CancellationNonceMismatch(jobId, job.cancelNonce, nonce);
+    }
+
+    /// @dev uint256 arithmetic: no overflow even for workEnd = type(uint64).max.
+    function _deadline(Job storage job) private view returns (uint256) {
+        return uint256(job.workEnd) + DISPUTE_WINDOW;
+    }
+
+    function _closePreHire(uint256 jobId, Job storage job, CompletionType completionType) private {
+        job.worker = address(0); // an unaccepted offer is not a hire
+        _finalize(jobId, job, Status.CANCELLED, completionType, job.employer);
+    }
+
+    /// @dev Single exit point for funds. Effects before interaction: the final state is written
+    ///      and JobFinalized emitted before tokens move. `recipient` is always the job's employer or worker.
+    function _finalize(
+        uint256 jobId,
+        Job storage job,
+        Status finalStatus,
+        CompletionType completionType,
+        address recipient
+    ) private {
+        job.status = finalStatus;
+        job.completionType = completionType;
+        job.cancelRequester = address(0);
+
+        uint256 amount = job.wage;
+        emit JobFinalized(jobId, job.employer, job.worker, finalStatus, completionType, recipient, amount);
+        token.safeTransfer(recipient, amount);
     }
 }

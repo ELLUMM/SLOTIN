@@ -26,7 +26,13 @@ export const CompletionType = {
 } as const;
 
 export const HOUR = 3600n;
+export const DISPUTE_WINDOW = 72n * HOUR;
 export const WAGE = ethers.parseUnits("100", 18);
+
+/** workEnd + 72h: approval is allowed before it, the timeout claim at or after it. */
+export function deadlineOf(job: { workEnd: bigint }) {
+  return job.workEnd + DISPUTE_WINDOW;
+}
 
 const UNSETTLED = new Set<bigint>([Status.FUNDED, Status.OFFERED, Status.HIRED, Status.DISPUTED]);
 
@@ -85,6 +91,11 @@ export async function createHiredJob(escrow: Escrow, employer: Signer, worker: S
   const job = await createOfferedJob(escrow, employer, worker, opts);
   await escrow.connect(worker).acceptHire(job.jobId);
   return job;
+}
+
+/** Nonce of the latest cancellation request (read-only call, does not mine a block). */
+export async function cancelNonce(escrow: Escrow, jobId: bigint): Promise<bigint> {
+  return (await escrow.getJob(jobId)).cancelNonce;
 }
 
 /** Next transaction will be mined exactly at `timestamp`. */

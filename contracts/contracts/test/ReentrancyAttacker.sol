@@ -3,75 +3,55 @@ pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-interface IJobEscrow {
-    function createJob(uint256 wage, uint64 workStart, uint64 workEnd) external returns (uint256);
-    function cancelJob(uint256 jobId) external;
-    function expireJob(uint256 jobId) external;
-}
-
-/// @notice TEST ONLY. Not deployed. Acts as an employer and tries to re-enter JobEscrow
-///         when it receives a refund through HostileToken's transfer hook.
+/// @notice TEST ONLY. Not deployed. Acts as an employer or a worker of JobEscrow and, when it
+///         receives tokens through HostileToken's transfer hook, tries once to re-enter JobEscrow
+///         with a preset call. The outcome of the re-entry attempt is recorded for assertions.
 contract ReentrancyAttacker {
-    enum Attack {
-        NONE,
-        CANCEL,
-        EXPIRE
-    }
-
-    IJobEscrow public immutable escrow;
+    address public immutable escrow;
     IERC20 public immutable token;
 
-    Attack public attack;
-    uint256 public targetJobId;
+    bytes public reentryCall;
     uint256 public hookCalls;
     bool public reentrySucceeded;
     bytes public reentryRevertData;
 
-    constructor(IJobEscrow escrow_, IERC20 token_) {
+    constructor(address escrow_, IERC20 token_) {
         escrow = escrow_;
         token = token_;
     }
 
     function approveEscrow(uint256 amount) external {
-        token.approve(address(escrow), amount);
+        token.approve(escrow, amount);
     }
 
-    function createJob(uint256 wage, uint64 workStart, uint64 workEnd) external returns (uint256) {
-        return escrow.createJob(wage, workStart, workEnd);
+    /// @notice Calls JobEscrow as this contract (e.g. createJob, acceptHire, claimPayment). Bubbles reverts.
+    function execute(bytes calldata data) external returns (bytes memory) {
+        (bool ok, bytes memory ret) = escrow.call(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+        return ret;
     }
 
-    function cancelJob(uint256 jobId) external {
-        escrow.cancelJob(jobId);
+    /// @notice Sets the call to attempt from inside the token hook (empty = no attack).
+    function setReentryCall(bytes calldata data) external {
+        reentryCall = data;
     }
 
-    function expireJob(uint256 jobId) external {
-        escrow.expireJob(jobId);
-    }
-
-    function setAttack(Attack attack_, uint256 jobId) external {
-        attack = attack_;
-        targetJobId = jobId;
-    }
-
-    /// @dev Called by HostileToken after tokens arrive. Tries once to re-enter and records the result.
+    /// @dev Called by HostileToken after tokens arrive. Single re-entry attempt.
     function onTokenTransfer() external {
         hookCalls++;
-        Attack current = attack;
-        if (current == Attack.NONE) return;
-        attack = Attack.NONE; // single attempt
+        bytes memory data = reentryCall;
+        if (data.length == 0) return;
+        delete reentryCall;
 
-        if (current == Attack.CANCEL) {
-            try escrow.cancelJob(targetJobId) {
-                reentrySucceeded = true;
-            } catch (bytes memory reason) {
-                reentryRevertData = reason;
-            }
+        (bool ok, bytes memory ret) = escrow.call(data);
+        if (ok) {
+            reentrySucceeded = true;
         } else {
-            try escrow.expireJob(targetJobId) {
-                reentrySucceeded = true;
-            } catch (bytes memory reason) {
-                reentryRevertData = reason;
-            }
+            reentryRevertData = ret;
         }
     }
 }
