@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Secrets (keys, RPC URLs, JWT secret) - commit only *.env.example
+.env
+.env.*
+!.env.example
+
+# Hardhat build outputs
+contracts/cache/
+contracts/artifacts/
+contracts/typechain-types/
+contracts/types/
+contracts/coverage/
+contracts/coverage.json
+
+# SQLite databases
+*.db
+*.db-journal
+
+# Private evidence files (career / business documents)
+backend/storage/
+
+# Build outputs
+dist/
+
+# OS / editor
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+
+# Planning documents (kept locally, not published)
+docs/
+SLOTIN_HANDOFF.md

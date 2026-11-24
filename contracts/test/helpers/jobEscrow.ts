@@ -1,0 +1,104 @@
+import { network } from "hardhat";
+
+// One shared in-process network for all JobEscrow test files; loadFixture snapshots it per test.
+export const { ethers, networkHelpers } = await network.create();
+
+export const Status = {
+  NONE: 0n,
+  FUNDED: 1n,
+  OFFERED: 2n,
+  HIRED: 3n,
+  DISPUTED: 4n,
+  PAID: 5n,
+  CANCELLED: 6n,
+  REFUNDED: 7n,
+} as const;
+
+export const CompletionType = {
+  NONE: 0n,
+  NORMAL: 1n,
+  TIMEOUT: 2n,
+  DISPUTE_PAID: 3n,
+  DISPUTE_REFUNDED: 4n,
+  CANCELLED_BY_EMPLOYER: 5n,
+  EXPIRED: 6n,
+  CANCELLED_MUTUAL: 7n,
+} as const;
+
+export const HOUR = 3600n;
+export const WAGE = ethers.parseUnits("100", 18);
+
+const UNSETTLED = new Set<bigint>([Status.FUNDED, Status.OFFERED, Status.HIRED, Status.DISPUTED]);
+
+/** MockToken + JobEscrow, two approved employers with 1,000 SLOT each and max allowance. */
+export async function deployEscrowFixture() {
+  const [admin, employer, worker, worker2, outsider, employer2] = await ethers.getSigners();
+
+  const token = await ethers.deployContract("MockToken");
+  const escrow = await ethers.deployContract("JobEscrow", [await token.getAddress()]);
+  const escrowAddress = await escrow.getAddress();
+
+  await escrow.connect(admin).grantEmployer(employer.address);
+  await escrow.connect(admin).grantEmployer(employer2.address);
+
+  for (const signer of [employer, employer2]) {
+    await token.connect(signer).faucet();
+    await token.connect(signer).approve(escrowAddress, ethers.MaxUint256);
+  }
+
+  return { token, escrow, escrowAddress, admin, employer, worker, worker2, outsider, employer2 };
+}
+
+type Fixture = Awaited<ReturnType<typeof deployEscrowFixture>>;
+export type Escrow = Fixture["escrow"];
+export type Signer = Fixture["employer"];
+
+/** Work schedule relative to the latest block time. */
+export async function schedule(startInHours = 24n, durationHours = 8n) {
+  const now = BigInt(await networkHelpers.time.latest());
+  const workStart = now + startInHours * HOUR;
+  const workEnd = workStart + durationHours * HOUR;
+  return { workStart, workEnd };
+}
+
+/** Creates a job from `employer` and returns its id and schedule. */
+export async function createJob(
+  escrow: Escrow,
+  employer: Signer,
+  { wage = WAGE, startInHours = 24n, durationHours = 8n } = {},
+) {
+  const { workStart, workEnd } = await schedule(startInHours, durationHours);
+  const jobId = await escrow.nextJobId();
+  await escrow.connect(employer).createJob(wage, workStart, workEnd);
+  return { jobId, wage, workStart, workEnd };
+}
+
+/** Creates a job and moves it to OFFERED for `worker`. */
+export async function createOfferedJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
+  const job = await createJob(escrow, employer, opts);
+  await escrow.connect(employer).hireWorker(job.jobId, worker.address);
+  return job;
+}
+
+/** Creates a job and moves it to HIRED with `worker`. */
+export async function createHiredJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
+  const job = await createOfferedJob(escrow, employer, worker, opts);
+  await escrow.connect(worker).acceptHire(job.jobId);
+  return job;
+}
+
+/** Next transaction will be mined exactly at `timestamp`. */
+export async function atTimestamp(timestamp: bigint) {
+  await networkHelpers.time.setNextBlockTimestamp(timestamp);
+}
+
+/** Sum of wages of jobs whose funds are still held (FUNDED / OFFERED / HIRED / DISPUTED). */
+export async function lockedSum(escrow: Escrow): Promise<bigint> {
+  const next = await escrow.nextJobId();
+  let sum = 0n;
+  for (let id = 1n; id < next; id++) {
+    const job = await escrow.getJob(id);
+    if (UNSETTLED.has(job.status)) sum += job.wage;
+  }
+  return sum;
+}
