@@ -25,6 +25,12 @@ export const CompletionType = {
   CANCELLED_MUTUAL: 7n,
 } as const;
 
+export const SettlementOutcome = {
+  NONE: 0n,
+  PAY_WORKER: 1n,
+  REFUND_EMPLOYER: 2n,
+} as const;
+
 export const HOUR = 3600n;
 export const DISPUTE_WINDOW = 72n * HOUR;
 export const WAGE = ethers.parseUnits("100", 18);
@@ -91,6 +97,19 @@ export async function createHiredJob(escrow: Escrow, employer: Signer, worker: S
   const job = await createOfferedJob(escrow, employer, worker, opts);
   await escrow.connect(worker).acceptHire(job.jobId);
   return job;
+}
+
+/** Creates a HIRED job, moves time to workStart and raises a dispute (DISPUTED). */
+export async function createDisputedJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
+  const job = await createHiredJob(escrow, employer, worker, opts);
+  await networkHelpers.time.increaseTo(job.workStart);
+  await escrow.connect(employer).raiseDispute(job.jobId);
+  return job;
+}
+
+/** Nonce of the latest settlement proposal (read-only call). */
+export async function settlementNonce(escrow: Escrow, jobId: bigint): Promise<bigint> {
+  return (await escrow.getJob(jobId)).settlementNonce;
 }
 
 /** Nonce of the latest cancellation request (read-only call, does not mine a block). */

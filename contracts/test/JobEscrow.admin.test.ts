@@ -157,6 +157,12 @@ describe("JobEscrow: admin and employer role", function () {
           "claimPayment",
           "rejectCancellation",
           "requestCancellation",
+          // stage 5
+          "agreeSettlement",
+          "proposeSettlement",
+          "raiseDispute",
+          "rejectSettlement",
+          "withdrawSettlement",
         ].sort(),
       );
     });

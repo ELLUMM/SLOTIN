@@ -7,16 +7,18 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 /// @title JobEscrow
 /// @notice Holds each job's wage in escrow and moves it only according to fixed rules.
-/// @dev Implemented so far (stages 3-4): employer role management, job creation with deposit,
-///      hiring offers, pre-hire closing (cancel / expire), mutual cancellation after hiring,
-///      completion approval and timeout claim. Dispute and settlement are added in stage 5.
-///      There is no admin withdrawal, sweep, pause or upgrade path. Funds can only go to the
-///      job's own employer or worker.
+/// @dev Employer role management, job creation with deposit, hiring offers, pre-hire closing
+///      (cancel / expire), mutual cancellation after hiring, completion approval, timeout claim,
+///      employer dispute and mutually agreed settlement.
+///      There is no admin withdrawal, sweep, forced settlement, pause or upgrade path.
+///      Funds can only go to the job's own employer or worker.
 ///
 ///      Time windows for a HIRED job (deadline = workEnd + DISPUTE_WINDOW):
 ///        mutual cancellation   now < workStart
+///        raiseDispute          workStart <= now < deadline
 ///        approveCompletion     workEnd <= now < deadline
 ///        claimPayment          deadline <= now
+///      A DISPUTED job can only be closed by a settlement both parties agree to (no time limit).
 contract JobEscrow is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -29,21 +31,27 @@ contract JobEscrow is ReentrancyGuard {
         FUNDED, // wage deposited, no worker offered
         OFFERED, // offer sent to a worker, waiting for acceptance
         HIRED, // worker accepted; unilateral cancel/refund no longer possible
-        DISPUTED, // reserved for stage 5 (funds frozen)
+        DISPUTED, // employer raised a dispute; funds frozen until both parties agree on a settlement
         PAID, // wage paid to the worker
         CANCELLED, // closed and refunded to employer (pre-hire or mutual cancellation)
-        REFUNDED // reserved for stage 5 (dispute settled as refund)
+        REFUNDED // dispute settled as a full refund to the employer
     }
 
     enum CompletionType {
         NONE,
         NORMAL, // employer approved completion
         TIMEOUT, // worker claimed after the deadline without employer response
-        DISPUTE_PAID, // reserved for stage 5
-        DISPUTE_REFUNDED, // reserved for stage 5
+        DISPUTE_PAID, // dispute settled: full wage to the worker
+        DISPUTE_REFUNDED, // dispute settled: full wage back to the employer
         CANCELLED_BY_EMPLOYER, // employer cancelled before work start without a hired worker
         EXPIRED, // work start passed without a hired worker
         CANCELLED_MUTUAL // both parties agreed to cancel before work start
+    }
+
+    enum SettlementOutcome {
+        NONE,
+        PAY_WORKER, // full wage to the worker
+        REFUND_EMPLOYER // full wage back to the employer
     }
 
     struct Job {
@@ -56,6 +64,9 @@ contract JobEscrow is ReentrancyGuard {
         uint256 wage;
         address cancelRequester; // pending mutual-cancellation requester; void once now >= workStart
         uint64 cancelNonce; // version of the latest cancellation request (incremented on each request)
+        address proposer; // proposer of the pending settlement; zero if none
+        uint64 settlementNonce; // version of the latest settlement proposal (incremented on each proposal)
+        SettlementOutcome proposedOutcome; // outcome of the pending settlement; NONE if none
     }
 
     /// @notice Employer response window after work end. Fixed; there is no setter.
@@ -91,6 +102,10 @@ contract JobEscrow is ReentrancyGuard {
     event WorkerHired(uint256 indexed jobId, address indexed employer, address indexed worker);
     event CancellationRequested(uint256 indexed jobId, address indexed requester, uint64 nonce);
     event CancellationRejected(uint256 indexed jobId, address indexed requester, address indexed rejecter, uint64 nonce);
+    event DisputeRaised(uint256 indexed jobId, address indexed employer, address indexed worker);
+    event SettlementProposed(uint256 indexed jobId, address indexed proposer, uint64 nonce, SettlementOutcome outcome);
+    event SettlementRejected(uint256 indexed jobId, address indexed proposer, address indexed rejecter, uint64 nonce);
+    event SettlementWithdrawn(uint256 indexed jobId, address indexed proposer, uint64 nonce);
 
     /// @notice Emitted exactly once per job when it reaches a final state and funds leave escrow.
     event JobFinalized(
@@ -131,6 +146,13 @@ contract JobEscrow is ReentrancyGuard {
     error NoPendingCancellation(uint256 jobId);
     error NotCancellationCounterparty(uint256 jobId);
     error CancellationNonceMismatch(uint256 jobId, uint64 current, uint64 provided);
+    error InvalidOutcome();
+    error SettlementAlreadyPending(uint256 jobId);
+    error NoPendingSettlement(uint256 jobId);
+    error NotSettlementCounterparty(uint256 jobId);
+    error NotSettlementProposer(uint256 jobId);
+    error SettlementNonceMismatch(uint256 jobId, uint64 current, uint64 provided);
+    error SettlementOutcomeMismatch(uint256 jobId, SettlementOutcome pending, SettlementOutcome provided);
 
     // ---------------------------------------------------------------------
     // Constructor
@@ -206,7 +228,10 @@ contract JobEscrow is ReentrancyGuard {
             workEnd: workEnd,
             wage: wage,
             cancelRequester: address(0),
-            cancelNonce: 0
+            cancelNonce: 0,
+            proposer: address(0),
+            settlementNonce: 0,
+            proposedOutcome: SettlementOutcome.NONE
         });
 
         uint256 balanceBefore = token.balanceOf(address(this));
@@ -356,6 +381,77 @@ contract JobEscrow is ReentrancyGuard {
     }
 
     // ---------------------------------------------------------------------
+    // Dispute (employer only) and mutually agreed settlement (no admin involvement)
+    // ---------------------------------------------------------------------
+
+    /// @notice Employer disputes the job within [workStart, deadline). Funds are frozen: approval,
+    ///         timeout claim and cancellation are no longer possible; only an agreed settlement closes it.
+    /// @dev No reason or evidence is stored on-chain.
+    function raiseDispute(uint256 jobId) external {
+        Job storage job = _existingJob(jobId);
+        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        _requireStatus(jobId, job, Status.HIRED);
+        if (block.timestamp < job.workStart) revert WorkNotStarted(jobId);
+        if (block.timestamp >= _deadline(job)) revert DeadlinePassed(jobId);
+
+        job.status = Status.DISPUTED;
+        job.cancelRequester = address(0); // already void after work start; cleared for clarity
+        emit DisputeRaised(jobId, job.employer, job.worker);
+    }
+
+    /// @notice Either party proposes a settlement. Proposing counts as the proposer's consent.
+    ///         Only one proposal can be pending per job; no expiry and no limit on re-proposals.
+    function proposeSettlement(uint256 jobId, SettlementOutcome outcome) external {
+        Job storage job = _existingJob(jobId);
+        _requireParty(jobId, job);
+        _requireStatus(jobId, job, Status.DISPUTED);
+        if (outcome == SettlementOutcome.NONE) revert InvalidOutcome();
+        if (job.proposedOutcome != SettlementOutcome.NONE) revert SettlementAlreadyPending(jobId);
+
+        uint64 nonce = job.settlementNonce + 1;
+        job.settlementNonce = nonce;
+        job.proposer = msg.sender;
+        job.proposedOutcome = outcome;
+        emit SettlementProposed(jobId, msg.sender, nonce, outcome);
+    }
+
+    /// @notice The proposer's counterparty agrees to proposal `nonce`; the settlement executes in this transaction.
+    /// @dev `outcome` must equal the pending outcome, so the caller cannot agree to something it did not see.
+    function agreeSettlement(uint256 jobId, uint64 nonce, SettlementOutcome outcome) external nonReentrant {
+        Job storage job = _existingJob(jobId);
+        _requireSettlementCounterparty(jobId, job, nonce);
+        if (outcome != job.proposedOutcome) revert SettlementOutcomeMismatch(jobId, job.proposedOutcome, outcome);
+
+        if (outcome == SettlementOutcome.PAY_WORKER) {
+            _finalize(jobId, job, Status.PAID, CompletionType.DISPUTE_PAID, job.worker);
+        } else {
+            _finalize(jobId, job, Status.REFUNDED, CompletionType.DISPUTE_REFUNDED, job.employer);
+        }
+    }
+
+    /// @notice The proposer's counterparty rejects proposal `nonce`. The job stays DISPUTED.
+    function rejectSettlement(uint256 jobId, uint64 nonce) external {
+        Job storage job = _existingJob(jobId);
+        _requireSettlementCounterparty(jobId, job, nonce);
+
+        address proposer = job.proposer;
+        _clearSettlement(job);
+        emit SettlementRejected(jobId, proposer, msg.sender, nonce);
+    }
+
+    /// @notice The proposer withdraws its pending proposal `nonce`. The job stays DISPUTED.
+    function withdrawSettlement(uint256 jobId, uint64 nonce) external {
+        Job storage job = _existingJob(jobId);
+        _requireStatus(jobId, job, Status.DISPUTED);
+        if (job.proposedOutcome == SettlementOutcome.NONE) revert NoPendingSettlement(jobId);
+        if (msg.sender != job.proposer) revert NotSettlementProposer(jobId);
+        if (nonce != job.settlementNonce) revert SettlementNonceMismatch(jobId, job.settlementNonce, nonce);
+
+        _clearSettlement(job);
+        emit SettlementWithdrawn(jobId, msg.sender, nonce);
+    }
+
+    // ---------------------------------------------------------------------
     // Views
     // ---------------------------------------------------------------------
 
@@ -377,6 +473,19 @@ contract JobEscrow is ReentrancyGuard {
         Job storage job = _jobs[jobId];
         if (job.status != Status.HIRED || block.timestamp >= job.workStart) return address(0);
         return job.cancelRequester;
+    }
+
+    /// @notice The pending settlement proposal of a DISPUTED job, or zero values if there is none.
+    function pendingSettlement(uint256 jobId)
+        external
+        view
+        returns (address proposer, uint64 nonce, SettlementOutcome outcome)
+    {
+        Job storage job = _jobs[jobId];
+        if (job.status != Status.DISPUTED || job.proposedOutcome == SettlementOutcome.NONE) {
+            return (address(0), 0, SettlementOutcome.NONE);
+        }
+        return (job.proposer, job.settlementNonce, job.proposedOutcome);
     }
 
     // ---------------------------------------------------------------------
@@ -416,6 +525,21 @@ contract JobEscrow is ReentrancyGuard {
         if (nonce != job.cancelNonce) revert CancellationNonceMismatch(jobId, job.cancelNonce, nonce);
     }
 
+    /// @dev Shared checks for answering a settlement proposal: DISPUTED, a proposal is pending,
+    ///      the caller is the proposer's counterparty, and the nonce matches.
+    function _requireSettlementCounterparty(uint256 jobId, Job storage job, uint64 nonce) private view {
+        _requireParty(jobId, job);
+        _requireStatus(jobId, job, Status.DISPUTED);
+        if (job.proposedOutcome == SettlementOutcome.NONE) revert NoPendingSettlement(jobId);
+        if (msg.sender == job.proposer) revert NotSettlementCounterparty(jobId);
+        if (nonce != job.settlementNonce) revert SettlementNonceMismatch(jobId, job.settlementNonce, nonce);
+    }
+
+    function _clearSettlement(Job storage job) private {
+        job.proposer = address(0);
+        job.proposedOutcome = SettlementOutcome.NONE;
+    }
+
     /// @dev uint256 arithmetic: no overflow even for workEnd = type(uint64).max.
     function _deadline(Job storage job) private view returns (uint256) {
         return uint256(job.workEnd) + DISPUTE_WINDOW;
@@ -438,6 +562,7 @@ contract JobEscrow is ReentrancyGuard {
         job.status = finalStatus;
         job.completionType = completionType;
         job.cancelRequester = address(0);
+        _clearSettlement(job); // nonces are kept as history
 
         uint256 amount = job.wage;
         emit JobFinalized(jobId, job.employer, job.worker, finalStatus, completionType, recipient, amount);
