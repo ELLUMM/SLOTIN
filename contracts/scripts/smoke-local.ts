@@ -32,6 +32,8 @@ const escrowAddress = record.contracts.JobEscrow.address;
 const HOUR = 3600n;
 const WAGE = ethers.parseUnits("50", 18);
 const CAFE = 1;
+const RESTAURANT = 2;
+const MAX_CATEGORY = 5; // 1 cafe, 2 restaurant, 3 convenience store, 4 general retail, 5 other
 const termsHashFor = (label: string) => ethers.id(`slotin smoke terms: ${label}`);
 const STATUS = ["NONE", "FUNDED", "OFFERED", "HIRED", "DISPUTED", "PAID", "CANCELLED", "REFUNDED"];
 const COMPLETION = ["NONE", "NORMAL", "TIMEOUT", "DISPUTE_PAID", "DISPUTE_REFUNDED", "CANCELLED_BY_EMPLOYER", "EXPIRED", "CANCELLED_MUTUAL"];
@@ -145,7 +147,8 @@ console.log("2) create > offer > accept > (72h, no response) > claimPayment");
 // 3) Dispute and mutually agreed settlement (refund)
 console.log("3) create > offer > accept > raiseDispute > propose(refund) > agree");
 {
-  const job = await newHiredJob("dispute");
+  const job = await newHiredJob("dispute", RESTAURANT);
+  expectEq("stored workCategoryCode (restaurant)", (await escrow.getJob(job.jobId)).workCategoryCode, BigInt(RESTAURANT));
   await travelTo(job.start);
   await send(escrow.connect(employer).raiseDispute(job.jobId));
   await send(escrow.connect(employer).proposeSettlement(job.jobId, 2)); // REFUND_EMPLOYER
@@ -213,11 +216,16 @@ console.log("5) create > offer(1) > withdraw(1) > re-offer(2) > stale accept(1) 
 }
 
 // 6) Creation input checks over RPC (no state change)
-console.log("6) createJob rejects work category 0 / 7 and a zero terms hash");
+console.log("6) createJob accepts work categories 1..5, rejects 0 / 6 / 7 and a zero terms hash (static calls)");
 {
   const start = (await now()) + 24n * HOUR;
   const end = start + 8n * HOUR;
-  for (const code of [0, 7]) {
+  const nextId = await escrow.nextJobId();
+  for (let code = 1; code <= MAX_CATEGORY; code++) {
+    const id = await escrow.connect(employer).createJob.staticCall(WAGE, start, end, code, termsHashFor("x"));
+    expectEq(`category ${code} accepted`, id, nextId);
+  }
+  for (const code of [0, 6, 7]) {
     expectEq(`category ${code}`, await revertName(escrow.connect(employer).createJob.staticCall(WAGE, start, end, code, termsHashFor("x"))), "InvalidWorkCategory");
   }
   expectEq("zero terms hash", await revertName(escrow.connect(employer).createJob.staticCall(WAGE, start, end, CAFE, ethers.ZeroHash)), "InvalidTermsHash");

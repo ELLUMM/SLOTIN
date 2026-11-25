@@ -77,9 +77,9 @@ contract JobEscrow is ReentrancyGuard {
     uint256 public constant DISPUTE_WINDOW = 72 hours;
 
     /// @notice Highest defined work category code. Codes are 1..MAX_WORK_CATEGORY_CODE
-    ///         (1 cafe, 2 restaurant hall/serving, 3 restaurant kitchen, 4 convenience store,
-    ///         5 general retail, 6 other); 0 means unspecified and is rejected.
-    uint16 public constant MAX_WORK_CATEGORY_CODE = 6;
+    ///         (1 cafe, 2 restaurant, 3 convenience store, 4 general retail, 5 other);
+    ///         0 means unspecified and is rejected.
+    uint16 public constant MAX_WORK_CATEGORY_CODE = 5;
 
     // ---------------------------------------------------------------------
     // Storage

@@ -136,14 +136,14 @@ describe("JobEscrow: work terms hash in hiring acceptance", function () {
     it("links creation, offer and acceptance through events: same terms hash, same offer nonce", async function () {
       const { escrow, employer, worker } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { jobId } = await createHiredJob(escrow, employer, worker, {
-        workCategoryCode: WorkCategory.RESTAURANT_HALL,
+        workCategoryCode: WorkCategory.RESTAURANT,
         termsHash: OTHER_TERMS,
       });
 
       const [created] = await escrow.queryFilter(escrow.filters.JobCreated(jobId));
       const [offered] = await escrow.queryFilter(escrow.filters.WorkerOffered(jobId));
       const [hired] = await escrow.queryFilter(escrow.filters.WorkerHired(jobId));
-      expect(created.args.workCategoryCode).to.equal(WorkCategory.RESTAURANT_HALL);
+      expect(created.args.workCategoryCode).to.equal(WorkCategory.RESTAURANT);
       expect(hired.args.termsHash).to.equal(created.args.termsHash);
       expect(hired.args.termsHash).to.equal((await escrow.getJob(jobId)).termsHash);
       expect(hired.args.nonce).to.equal(offered.args.nonce);

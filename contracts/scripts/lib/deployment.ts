@@ -149,7 +149,7 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
     const window: bigint = await escrow.DISPUTE_WINDOW();
     check("JobEscrow.DISPUTE_WINDOW == 72h", window === 259_200n && Number(window) === record.disputeWindowSeconds, `${window}s`);
     const maxCategory: bigint = await escrow.MAX_WORK_CATEGORY_CODE();
-    check("JobEscrow.MAX_WORK_CATEGORY_CODE == 6", maxCategory === 6n, `${maxCategory}`);
+    check("JobEscrow.MAX_WORK_CATEGORY_CODE == 5", maxCategory === 5n, `${maxCategory}`);
     const symbol: string = await token.symbol();
     check("MockToken.symbol == SLOT", symbol === "SLOT", symbol);
     const decimals: bigint = await token.decimals();

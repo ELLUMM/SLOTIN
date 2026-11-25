@@ -35,17 +35,16 @@ export const HOUR = 3600n;
 export const DISPUTE_WINDOW = 72n * HOUR;
 export const WAGE = ethers.parseUnits("100", 18);
 
-/** Work category codes (JobEscrow.MAX_WORK_CATEGORY_CODE = 6). */
+/** Work category codes (JobEscrow.MAX_WORK_CATEGORY_CODE = 5). */
 export const WorkCategory = {
   NONE: 0n,
   CAFE: 1n,
-  RESTAURANT_HALL: 2n,
-  RESTAURANT_KITCHEN: 3n,
-  CONVENIENCE_STORE: 4n,
-  GENERAL_RETAIL: 5n,
-  OTHER: 6n,
+  RESTAURANT: 2n,
+  CONVENIENCE_STORE: 3n,
+  GENERAL_RETAIL: 4n,
+  OTHER: 5n,
 } as const;
-export const MAX_WORK_CATEGORY_CODE = 6n;
+export const MAX_WORK_CATEGORY_CODE = 5n;
 
 /** Stand-in for the hash of a job's canonical off-chain terms (the contract only requires non-zero). */
 export const TERMS_HASH = ethers.id("slotin test terms v1");

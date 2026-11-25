@@ -217,9 +217,10 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     });
   });
   describe("work category and terms hash", function () {
-    it("records every defined work category code (1..6) with its terms hash, in storage and in JobCreated", async function () {
+    it("records every defined work category code (1..5) with its terms hash, in storage and in JobCreated", async function () {
       const { escrow, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
       expect(await escrow.MAX_WORK_CATEGORY_CODE()).to.equal(MAX_WORK_CATEGORY_CODE);
+      expect(MAX_WORK_CATEGORY_CODE).to.equal(5n);
 
       for (let code = 1n; code <= MAX_WORK_CATEGORY_CODE; code++) {
         const { workStart, workEnd } = await schedule();
@@ -233,12 +234,12 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       }
     });
 
-    it("rejects code 0 and undefined codes with InvalidWorkCategory, moving no funds", async function () {
+    it("rejects code 0 and undefined codes (6 and above) with InvalidWorkCategory, moving no funds", async function () {
       const { escrow, token, escrowAddress, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { workStart, workEnd } = await schedule();
       const balance = await token.balanceOf(employer.address);
 
-      for (const code of [0n, MAX_WORK_CATEGORY_CODE + 1n, 2n ** 16n - 1n]) {
+      for (const code of [0n, MAX_WORK_CATEGORY_CODE + 1n, 7n, 2n ** 16n - 1n]) {
         await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, code, TERMS_HASH))
           .to.be.revertedWithCustomError(escrow, "InvalidWorkCategory")
           .withArgs(code);
@@ -280,13 +281,13 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     it("supports per-category queries through the indexed workCategoryCode topic", async function () {
       const { escrow, employer, employer2 } = await networkHelpers.loadFixture(deployEscrowFixture);
       const a = await createJob(escrow, employer, { workCategoryCode: WorkCategory.CAFE });
-      const b = await createJob(escrow, employer2, { workCategoryCode: WorkCategory.RESTAURANT_KITCHEN });
+      const b = await createJob(escrow, employer2, { workCategoryCode: WorkCategory.RESTAURANT });
       const c = await createJob(escrow, employer2, { workCategoryCode: WorkCategory.CAFE });
 
       const cafe = await escrow.queryFilter(escrow.filters.JobCreated(undefined, undefined, WorkCategory.CAFE));
       expect(cafe.map((l) => l.args.jobId)).to.deep.equal([a.jobId, c.jobId]);
       const kitchen = await escrow.queryFilter(
-        escrow.filters.JobCreated(undefined, undefined, WorkCategory.RESTAURANT_KITCHEN),
+        escrow.filters.JobCreated(undefined, undefined, WorkCategory.RESTAURANT),
       );
       expect(kitchen.map((l) => l.args.jobId)).to.deep.equal([b.jobId]);
     });
