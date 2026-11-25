@@ -177,9 +177,11 @@ model JobPosting {
   slotinCountMin     Int
   qualificationCombine QualificationCombine
   recentWorkWithinDays Int?
-  /// link to the on-chain job (set once at activation); each job id and creating tx is used by one posting only
+  /// link to the on-chain job (set once at activation). An on-chain job id belongs to one posting only.
+  /// The creating transaction is NOT unique: a forwarder executeBatch (callable by anyone) can create
+  /// several jobs in one transaction, so a posting is identified by its JobCreated event / job id.
   chainJobId         String?              @unique
-  createTxHash       String?              @unique
+  createTxHash       String?
   activatedAt        DateTime?
   createdAt          DateTime             @default(now())
 
@@ -187,6 +189,7 @@ model JobPosting {
   applications Application[]
 
   @@index([workplaceId])
+  @@index([createTxHash])
 }
 
 model Application {

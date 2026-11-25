@@ -1,14 +1,25 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { JsonRpcProvider } from "ethers";
-import { type Env, loadEnv } from "../src/config/env.js";
+import { BACKEND_ROOT, type Env, loadEnv, resolveSqliteUrl } from "../src/config/env.js";
 import { createDb, type Db } from "../src/db/client.js";
 
-/** Test database only (set by scripts/test.mjs); refuses anything else so dev data is never touched. */
-export const TEST_DATABASE_URL = (() => {
-  const url = process.env.SLOTIN_TEST_DATABASE_URL;
-  assert.ok(url !== undefined && /test\.db$/.test(url), "run the tests with `npm test` (uses data/test.db)");
+/** The only database tests may write to or clear: backend/data/test.db. */
+export const TEST_DATABASE_FILE = path.join(BACKEND_ROOT, "data", "test.db");
+
+/**
+ * Throws unless `url` resolves to exactly backend/data/test.db. Guards every destructive test helper,
+ * so the development database (data/local.db), a Sepolia database or any other file is never cleared.
+ */
+export function assertTestDatabaseUrl(url: string | undefined): string {
+  if (url === undefined || !url.startsWith("file:") || resolveSqliteUrl(url) !== `file:${TEST_DATABASE_FILE}`) {
+    throw new Error(`Refusing to use ${url ?? "(unset)"} in tests: only ${TEST_DATABASE_FILE} is allowed (run \`npm test\`)`);
+  }
   return url;
-})();
+}
+
+/** Test database URL (set by scripts/test.mjs). */
+export const TEST_DATABASE_URL = assertTestDatabaseUrl(process.env.SLOTIN_TEST_DATABASE_URL);
 
 /** Local test configuration: Hardhat node + current local deployment record, relayer = account #19. */
 export function localEnv(overrides: Record<string, string | undefined> = {}): Env {
@@ -37,8 +48,8 @@ export async function requireLocalNode(): Promise<JsonRpcProvider> {
 }
 
 /** Empties every table of the test database (a brand-new database for binding tests). */
-export async function emptyTestDb(): Promise<Db> {
-  const db = createDb(TEST_DATABASE_URL);
+export async function emptyTestDb(url: string = TEST_DATABASE_URL): Promise<Db> {
+  const db = createDb(assertTestDatabaseUrl(url)); // checked again before connecting / deleting
   await db.relayRequest.deleteMany();
   await db.application.deleteMany();
   await db.jobPosting.deleteMany();
