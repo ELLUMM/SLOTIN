@@ -106,7 +106,7 @@ describe("JobEscrow: mutual cancellation after hiring", function () {
       const tx = escrow.connect(employer).agreeCancellation(jobId, await cancelNonce(escrow, jobId));
       await expect(tx)
         .to.emit(escrow, "JobFinalized")
-        .withArgs(jobId, employer.address, worker.address, Status.CANCELLED, CompletionType.CANCELLED_MUTUAL, employer.address, wage);
+        .withArgs(jobId, employer.address, worker.address, Status.CANCELLED, CompletionType.CANCELLED_MUTUAL, employer.address, wage, employer.address);
       await expect(tx).to.changeTokenBalances(
         ethers,
         token,

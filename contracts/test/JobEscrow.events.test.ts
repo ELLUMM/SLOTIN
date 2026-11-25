@@ -10,7 +10,9 @@ import {
   schedule,
   SettlementOutcome,
   Status,
+  TERMS_HASH,
   WAGE,
+  WorkCategory,
 } from "./helpers/jobEscrow.js";
 
 /**
@@ -41,13 +43,13 @@ describe("JobEscrow: on-chain history (Blockchain Read for timeline / confirmati
     const { workStart, workEnd } = await schedule();
     const jobId = await escrow.nextJobId();
 
-    await escrow.connect(employer).createJob(WAGE, workStart, workEnd);
+    await escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH);
     await escrow.connect(employer).hireWorker(jobId, worker2.address);
     await escrow.connect(worker2).rejectOffer(jobId, 1n);
     await escrow.connect(employer).hireWorker(jobId, worker.address);
     await escrow.connect(employer).withdrawOffer(jobId, 2n);
     await escrow.connect(employer).hireWorker(jobId, worker.address);
-    await escrow.connect(worker).acceptHire(jobId, 3n);
+    await escrow.connect(worker).acceptHire(jobId, 3n, TERMS_HASH);
     await escrow.connect(worker).requestCancellation(jobId);
     await escrow.connect(employer).rejectCancellation(jobId, await cancelNonce(escrow, jobId));
     await networkHelpers.time.increaseTo(workStart);
@@ -102,9 +104,10 @@ describe("JobEscrow: on-chain history (Blockchain Read for timeline / confirmati
       WAGE,
     ]);
 
-    // the agreement transaction was sent by the agreeing party
+    // the agreeing party is recorded in the event itself (actor), independent of tx.from
+    expect(finalized.actor).to.equal(employer.address);
     const agreeTx = await ethers.provider.getTransaction(events.at(-1)!.txHash);
-    expect(agreeTx!.from).to.equal(employer.address);
+    expect(agreeTx!.from).to.equal(employer.address); // direct call here, so both agree
 
     // current state for "status at query time"
     const job = await escrow.getJob(jobId);
@@ -118,13 +121,13 @@ describe("JobEscrow: on-chain history (Blockchain Read for timeline / confirmati
     const { workStart, workEnd } = await schedule();
     const jobId = await escrow.nextJobId();
 
-    await escrow.connect(employer).createJob(WAGE, workStart, workEnd);
+    await escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH);
     await escrow.connect(employer).hireWorker(jobId, worker.address); // offer 1
     await escrow.connect(employer).withdrawOffer(jobId, 1n);
     await escrow.connect(employer).hireWorker(jobId, worker.address); // offer 2, same worker
     await escrow.connect(worker).rejectOffer(jobId, 2n);
     await escrow.connect(employer).hireWorker(jobId, worker2.address); // offer 3
-    await escrow.connect(worker2).acceptHire(jobId, 3n);
+    await escrow.connect(worker2).acceptHire(jobId, 3n, TERMS_HASH);
 
     const offerEvents = ["WorkerOffered", "OfferWithdrawn", "OfferRejected", "WorkerHired"];
     const events = (await timeline(escrow, jobId)).filter((e) => offerEvents.includes(e.name));

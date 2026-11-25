@@ -9,6 +9,7 @@ import {
   ethers,
   networkHelpers,
   Status,
+  TERMS_HASH,
 } from "./helpers/jobEscrow.js";
 
 describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
@@ -28,6 +29,7 @@ describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
           CompletionType.CANCELLED_BY_EMPLOYER,
           employer.address,
           wage,
+          employer.address, // actor
         );
       await expect(tx).to.changeTokenBalances(ethers, token, [employer.address, escrowAddress], [wage, -wage]);
 
@@ -50,6 +52,7 @@ describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
           CompletionType.CANCELLED_BY_EMPLOYER,
           employer.address,
           wage,
+          employer.address, // actor
         );
       expect((await escrow.getJob(jobId)).worker).to.equal(ethers.ZeroAddress);
       expect(await token.balanceOf(worker.address)).to.equal(0n);
@@ -89,7 +92,7 @@ describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
       const tx = escrow.connect(employer).expireJob(jobId);
       await expect(tx)
         .to.emit(escrow, "JobFinalized")
-        .withArgs(jobId, employer.address, ethers.ZeroAddress, Status.CANCELLED, CompletionType.EXPIRED, employer.address, wage);
+        .withArgs(jobId, employer.address, ethers.ZeroAddress, Status.CANCELLED, CompletionType.EXPIRED, employer.address, wage, employer.address);
       await expect(tx).to.changeTokenBalances(ethers, token, [employer.address, escrowAddress], [wage, -wage]);
       expect((await escrow.getJob(jobId)).completionType).to.equal(CompletionType.EXPIRED);
     });
@@ -101,7 +104,7 @@ describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
       await networkHelpers.time.increaseTo(workEnd + 1000n); // long after start
       await expect(escrow.connect(employer).expireJob(jobId))
         .to.emit(escrow, "JobFinalized")
-        .withArgs(jobId, employer.address, ethers.ZeroAddress, Status.CANCELLED, CompletionType.EXPIRED, employer.address, wage);
+        .withArgs(jobId, employer.address, ethers.ZeroAddress, Status.CANCELLED, CompletionType.EXPIRED, employer.address, wage, employer.address);
       expect((await escrow.getJob(jobId)).worker).to.equal(ethers.ZeroAddress);
       expect(await token.balanceOf(worker.address)).to.equal(0n);
     });
@@ -159,7 +162,7 @@ describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
         .withArgs(jobId, Status.CANCELLED);
       await expect(escrow.connect(employer).withdrawOffer(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
       await expect(escrow.connect(worker).rejectOffer(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
-      await expect(escrow.connect(worker).acceptHire(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n, TERMS_HASH)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
 
       await atTimestamp(workStart);
       await expect(escrow.connect(employer).expireJob(jobId))

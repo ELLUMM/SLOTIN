@@ -11,6 +11,8 @@ import {
   networkHelpers,
   SettlementOutcome,
   Status,
+  TERMS_HASH,
+  WorkCategory,
 } from "./helpers/jobEscrow.js";
 
 describe("JobEscrow: raiseDispute (employer only, workStart <= now < deadline)", function () {
@@ -164,9 +166,9 @@ describe("JobEscrow: raiseDispute (employer only, workStart <= now < deadline)",
     const { escrow, employer, worker } = await networkHelpers.loadFixture(deployEscrowFixture);
     const maxU64 = 2n ** 64n - 1n;
     const jobId = await escrow.nextJobId();
-    await escrow.connect(employer).createJob(1n, maxU64 - 1n, maxU64);
+    await escrow.connect(employer).createJob(1n, maxU64 - 1n, maxU64, WorkCategory.CAFE, TERMS_HASH);
     await escrow.connect(employer).hireWorker(jobId, worker.address);
-    await escrow.connect(worker).acceptHire(jobId, 1n);
+    await escrow.connect(worker).acceptHire(jobId, 1n, TERMS_HASH);
 
     await expect(escrow.connect(employer).raiseDispute(jobId))
       .to.be.revertedWithCustomError(escrow, "WorkNotStarted")

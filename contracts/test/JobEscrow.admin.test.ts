@@ -140,11 +140,11 @@ describe("JobEscrow: admin and employer role", function () {
       // Full signatures, so a changed parameter list (e.g. the offer nonce) is caught too.
       expect(writeFunctions.sort()).to.deep.equal(
         [
-          // stage 3 (offer responses carry the offer nonce)
+          // stage 3 (offer responses carry the offer nonce; terms hash and work category added in 5-B)
           "acceptAdmin()",
-          "acceptHire(uint256,uint32)",
+          "acceptHire(uint256,uint32,bytes32)",
           "cancelJob(uint256)",
-          "createJob(uint256,uint64,uint64)",
+          "createJob(uint256,uint64,uint64,uint16,bytes32)",
           "expireJob(uint256)",
           "grantEmployer(address)",
           "hireWorker(uint256,address)",

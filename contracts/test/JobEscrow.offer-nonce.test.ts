@@ -8,6 +8,7 @@ import {
   networkHelpers,
   offerNonce,
   Status,
+  TERMS_HASH,
 } from "./helpers/jobEscrow.js";
 
 type Fixture = Awaited<ReturnType<typeof deployEscrowFixture>>;
@@ -88,9 +89,9 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       await expect(escrow.connect(employer).hireWorker(jobId, worker.address))
         .to.emit(escrow, "WorkerOffered")
         .withArgs(jobId, employer.address, worker.address, 3n);
-      await expect(escrow.connect(worker).acceptHire(jobId, 3n))
+      await expect(escrow.connect(worker).acceptHire(jobId, 3n, TERMS_HASH))
         .to.emit(escrow, "WorkerHired")
-        .withArgs(jobId, employer.address, worker.address, 3n);
+        .withArgs(jobId, employer.address, worker.address, 3n, TERMS_HASH);
       expect(await offerNonce(escrow, jobId)).to.equal(3n); // acceptance does not change it either
     });
 
@@ -117,7 +118,7 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
         else await escrow.connect(worker).rejectOffer(jobId, 1n);
         await escrow.connect(employer).hireWorker(jobId, worker.address); // offer 2, same worker
 
-        await expect(escrow.connect(worker).acceptHire(jobId, 1n))
+        await expect(escrow.connect(worker).acceptHire(jobId, 1n, TERMS_HASH))
           .to.be.revertedWithCustomError(escrow, "OfferNonceMismatch")
           .withArgs(jobId, 2n, 1n);
         await expect(escrow.connect(worker).rejectOffer(jobId, 1n))
@@ -130,9 +131,9 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
         const job = await escrow.getJob(jobId);
         expect([job.status, job.worker, job.offerNonce]).to.deep.equal([Status.OFFERED, worker.address, 2n]);
 
-        await expect(escrow.connect(worker).acceptHire(jobId, 2n))
+        await expect(escrow.connect(worker).acceptHire(jobId, 2n, TERMS_HASH))
           .to.emit(escrow, "WorkerHired")
-          .withArgs(jobId, employer.address, worker.address, 2n);
+          .withArgs(jobId, employer.address, worker.address, 2n, TERMS_HASH);
       });
     }
   });
@@ -143,7 +144,7 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       const { jobId } = await createOfferedJob(escrow, employer, worker); // current nonce 1
 
       for (const bad of [0n, 2n, MAX_U32]) {
-        await expect(escrow.connect(worker).acceptHire(jobId, bad))
+        await expect(escrow.connect(worker).acceptHire(jobId, bad, TERMS_HASH))
           .to.be.revertedWithCustomError(escrow, "OfferNonceMismatch")
           .withArgs(jobId, 1n, bad);
         await expect(escrow.connect(worker).rejectOffer(jobId, bad))
@@ -163,9 +164,9 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       const toReject = await createOfferedJob(escrow, employer, worker);
       const toWithdraw = await createOfferedJob(escrow, employer, worker);
 
-      await expect(escrow.connect(worker).acceptHire(toAccept.jobId, toAccept.offerNonce))
+      await expect(escrow.connect(worker).acceptHire(toAccept.jobId, toAccept.offerNonce, TERMS_HASH))
         .to.emit(escrow, "WorkerHired")
-        .withArgs(toAccept.jobId, employer.address, worker.address, 1n);
+        .withArgs(toAccept.jobId, employer.address, worker.address, 1n, TERMS_HASH);
       await expect(escrow.connect(worker).rejectOffer(toReject.jobId, toReject.offerNonce))
         .to.emit(escrow, "OfferRejected")
         .withArgs(toReject.jobId, employer.address, worker.address, 1n);
@@ -182,10 +183,10 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       const { escrow, employer, worker, worker2 } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { jobId, workStart } = await createOfferedJob(escrow, employer, worker);
 
-      await expect(escrow.connect(worker2).acceptHire(jobId, 9n)).to.be.revertedWithCustomError(escrow, "NotOfferedWorker");
+      await expect(escrow.connect(worker2).acceptHire(jobId, 9n, TERMS_HASH)).to.be.revertedWithCustomError(escrow, "NotOfferedWorker");
       await expect(escrow.connect(worker).withdrawOffer(jobId, 9n)).to.be.revertedWithCustomError(escrow, "NotJobEmployer");
       await atTimestamp(workStart);
-      await expect(escrow.connect(worker).acceptHire(jobId, 9n)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(worker).acceptHire(jobId, 9n, TERMS_HASH)).to.be.revertedWithCustomError(
         escrow,
         "WorkAlreadyStarted",
       );
@@ -200,7 +201,7 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       const [withdraw, reoffer, staleAccept] = await inOneBlock([
         () => escrow.connect(employer).withdrawOffer(jobId, 1n, GAS),
         () => escrow.connect(employer).hireWorker(jobId, worker.address, GAS), // offer 2
-        () => escrow.connect(worker).acceptHire(jobId, 1n, GAS), // signed for offer 1
+        () => escrow.connect(worker).acceptHire(jobId, 1n, TERMS_HASH, GAS), // signed for offer 1
       ]);
       expect([withdraw.status, reoffer.status, staleAccept.status]).to.deep.equal([1, 1, 0]);
       expect(await revertOf(escrow, staleAccept.hash)).to.deep.equal({ name: "OfferNonceMismatch", args: [jobId, 2n, 1n] });
@@ -231,7 +232,7 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       // an accept for offer 1 that was still pending elsewhere lands after offer 2
       const [reoffer, staleAccept] = await inOneBlock([
         () => escrow.connect(employer).hireWorker(jobId, worker.address, GAS),
-        () => escrow.connect(worker).acceptHire(jobId, 1n, GAS),
+        () => escrow.connect(worker).acceptHire(jobId, 1n, TERMS_HASH, GAS),
       ]);
       expect([reoffer.status, staleAccept.status]).to.deep.equal([1, 0]);
       expect(await revertOf(escrow, staleAccept.hash)).to.deep.equal({ name: "OfferNonceMismatch", args: [jobId, 2n, 1n] });
@@ -244,7 +245,7 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
 
       // accept first
       const [acceptA, withdrawA] = await inOneBlock([
-        () => escrow.connect(worker).acceptHire(a.jobId, 1n, GAS),
+        () => escrow.connect(worker).acceptHire(a.jobId, 1n, TERMS_HASH, GAS),
         () => escrow.connect(employer).withdrawOffer(a.jobId, 1n, GAS),
       ]);
       expect([acceptA.status, withdrawA.status]).to.deep.equal([1, 0]);
@@ -254,7 +255,7 @@ describe("JobEscrow: hiring offer versioning (offerNonce)", function () {
       // withdraw first
       const [withdrawB, acceptB] = await inOneBlock([
         () => escrow.connect(employer).withdrawOffer(b.jobId, 1n, GAS),
-        () => escrow.connect(worker).acceptHire(b.jobId, 1n, GAS),
+        () => escrow.connect(worker).acceptHire(b.jobId, 1n, TERMS_HASH, GAS),
       ]);
       expect([withdrawB.status, acceptB.status]).to.deep.equal([1, 0]);
       expect((await revertOf(escrow, acceptB.hash)).name).to.equal("InvalidStatus");

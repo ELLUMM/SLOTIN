@@ -11,6 +11,8 @@ import {
   ethers,
   networkHelpers,
   Status,
+  TERMS_HASH,
+  WorkCategory,
 } from "./helpers/jobEscrow.js";
 
 describe("JobEscrow: completion approval and 72h timeout claim", function () {
@@ -28,9 +30,9 @@ describe("JobEscrow: completion approval and 72h timeout claim", function () {
       const { escrow, employer, worker } = await networkHelpers.loadFixture(deployEscrowFixture);
       const maxU64 = 2n ** 64n - 1n;
       const jobId = await escrow.nextJobId();
-      await escrow.connect(employer).createJob(1n, maxU64 - 1n, maxU64);
+      await escrow.connect(employer).createJob(1n, maxU64 - 1n, maxU64, WorkCategory.CAFE, TERMS_HASH);
       await escrow.connect(employer).hireWorker(jobId, worker.address);
-      await escrow.connect(worker).acceptHire(jobId, 1n);
+      await escrow.connect(worker).acceptHire(jobId, 1n, TERMS_HASH);
 
       expect(await escrow.paymentDeadline(jobId)).to.equal(maxU64 + DISPUTE_WINDOW);
       await expect(escrow.connect(worker).claimPayment(jobId))
@@ -56,7 +58,7 @@ describe("JobEscrow: completion approval and 72h timeout claim", function () {
       const tx = escrow.connect(employer).approveCompletion(jobId);
       await expect(tx)
         .to.emit(escrow, "JobFinalized")
-        .withArgs(jobId, employer.address, worker.address, Status.PAID, CompletionType.NORMAL, worker.address, wage);
+        .withArgs(jobId, employer.address, worker.address, Status.PAID, CompletionType.NORMAL, worker.address, wage, employer.address);
       await expect(tx).to.changeTokenBalances(
         ethers,
         token,
@@ -147,7 +149,7 @@ describe("JobEscrow: completion approval and 72h timeout claim", function () {
       const tx = escrow.connect(worker).claimPayment(job.jobId);
       await expect(tx)
         .to.emit(escrow, "JobFinalized")
-        .withArgs(job.jobId, employer.address, worker.address, Status.PAID, CompletionType.TIMEOUT, worker.address, job.wage);
+        .withArgs(job.jobId, employer.address, worker.address, Status.PAID, CompletionType.TIMEOUT, worker.address, job.wage, worker.address);
       await expect(tx).to.changeTokenBalances(ethers, token, [worker.address, escrowAddress], [job.wage, -job.wage]);
       expect((await escrow.getJob(job.jobId)).completionType).to.equal(CompletionType.TIMEOUT);
     });

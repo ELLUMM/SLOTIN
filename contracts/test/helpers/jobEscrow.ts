@@ -35,6 +35,21 @@ export const HOUR = 3600n;
 export const DISPUTE_WINDOW = 72n * HOUR;
 export const WAGE = ethers.parseUnits("100", 18);
 
+/** Work category codes (JobEscrow.MAX_WORK_CATEGORY_CODE = 6). */
+export const WorkCategory = {
+  NONE: 0n,
+  CAFE: 1n,
+  RESTAURANT_HALL: 2n,
+  RESTAURANT_KITCHEN: 3n,
+  CONVENIENCE_STORE: 4n,
+  GENERAL_RETAIL: 5n,
+  OTHER: 6n,
+} as const;
+export const MAX_WORK_CATEGORY_CODE = 6n;
+
+/** Stand-in for the hash of a job's canonical off-chain terms (the contract only requires non-zero). */
+export const TERMS_HASH = ethers.id("slotin test terms v1");
+
 /** workEnd + 72h: approval is allowed before it, the timeout claim at or after it. */
 export function deadlineOf(job: { workEnd: bigint }) {
   return job.workEnd + DISPUTE_WINDOW;
@@ -73,16 +88,30 @@ export async function schedule(startInHours = 24n, durationHours = 8n) {
   return { workStart, workEnd };
 }
 
-/** Creates a job from `employer` and returns its id and schedule. */
+export interface JobOptions {
+  wage?: bigint;
+  startInHours?: bigint;
+  durationHours?: bigint;
+  workCategoryCode?: bigint;
+  termsHash?: string;
+}
+
+/** Creates a job from `employer` and returns its id, schedule, work category and terms hash. */
 export async function createJob(
   escrow: Escrow,
   employer: Signer,
-  { wage = WAGE, startInHours = 24n, durationHours = 8n } = {},
+  {
+    wage = WAGE,
+    startInHours = 24n,
+    durationHours = 8n,
+    workCategoryCode = WorkCategory.CAFE,
+    termsHash = TERMS_HASH,
+  }: JobOptions = {},
 ) {
   const { workStart, workEnd } = await schedule(startInHours, durationHours);
   const jobId = await escrow.nextJobId();
-  await escrow.connect(employer).createJob(wage, workStart, workEnd);
-  return { jobId, wage, workStart, workEnd };
+  await escrow.connect(employer).createJob(wage, workStart, workEnd, workCategoryCode, termsHash);
+  return { jobId, wage, workStart, workEnd, workCategoryCode, termsHash };
 }
 
 /** Version of the latest hiring offer of `jobId` (the current offer while OFFERED). */
@@ -91,21 +120,21 @@ export async function offerNonce(escrow: Escrow, jobId: bigint) {
 }
 
 /** Creates a job and moves it to OFFERED for `worker` (offer nonce 1). */
-export async function createOfferedJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
+export async function createOfferedJob(escrow: Escrow, employer: Signer, worker: Signer, opts: JobOptions = {}) {
   const job = await createJob(escrow, employer, opts);
   await escrow.connect(employer).hireWorker(job.jobId, worker.address);
   return { ...job, offerNonce: await offerNonce(escrow, job.jobId) };
 }
 
 /** Creates a job and moves it to HIRED with `worker`. */
-export async function createHiredJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
+export async function createHiredJob(escrow: Escrow, employer: Signer, worker: Signer, opts: JobOptions = {}) {
   const job = await createOfferedJob(escrow, employer, worker, opts);
-  await escrow.connect(worker).acceptHire(job.jobId, job.offerNonce);
+  await escrow.connect(worker).acceptHire(job.jobId, job.offerNonce, job.termsHash);
   return job;
 }
 
 /** Creates a HIRED job, moves time to workStart and raises a dispute (DISPUTED). */
-export async function createDisputedJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
+export async function createDisputedJob(escrow: Escrow, employer: Signer, worker: Signer, opts: JobOptions = {}) {
   const job = await createHiredJob(escrow, employer, worker, opts);
   await networkHelpers.time.increaseTo(job.workStart);
   await escrow.connect(employer).raiseDispute(job.jobId);

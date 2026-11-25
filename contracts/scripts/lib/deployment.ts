@@ -108,22 +108,6 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
   // The remaining checks need the recorded contracts to exist; stop early on a stale record.
   if (results.some((r) => !r.ok)) return results;
 
-  const escrow = new Contract(record.contracts.JobEscrow.address, record.contracts.JobEscrow.abi, provider);
-  const token = new Contract(record.contracts.MockToken.address, record.contracts.MockToken.abi, provider);
-
-  const linked: string = await escrow.token();
-  check("JobEscrow.token == MockToken", linked === record.contracts.MockToken.address, linked);
-  const admin: string = await escrow.admin();
-  check("JobEscrow.admin == recorded admin", admin === record.admin, admin);
-  const pending: string = await escrow.pendingAdmin();
-  check("JobEscrow.pendingAdmin == 0x0", pending === ZeroAddress, pending);
-  const window: bigint = await escrow.DISPUTE_WINDOW();
-  check("JobEscrow.DISPUTE_WINDOW == 72h", window === 259_200n && Number(window) === record.disputeWindowSeconds, `${window}s`);
-  const symbol: string = await token.symbol();
-  check("MockToken.symbol == SLOT", symbol === "SLOT", symbol);
-  const decimals: bigint = await token.decimals();
-  check("MockToken.decimals == 18", decimals === 18n, `${decimals}`);
-
   // The recorded ABI must describe the deployed code: every function selector (dispatcher PUSH4)
   // and event topic (PUSH32) of the ABI appears literally in the runtime bytecode. An ABI from
   // another build (e.g. acceptHire(uint256) vs acceptHire(uint256,uint32)) names functions or
@@ -146,6 +130,32 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
       missing.length === 0,
       missing.length === 0 ? "all function selectors / event topics found in bytecode" : `not in bytecode: ${missing.join(", ")}`,
     );
+  }
+
+  // The state checks below call the contracts through the recorded ABI; stop if it does not fit.
+  if (results.some((r) => !r.ok)) return results;
+
+  // Any call that fails (e.g. a function missing from the recorded ABI) is reported as a failed check.
+  try {
+    const escrow = new Contract(record.contracts.JobEscrow.address, record.contracts.JobEscrow.abi, provider);
+    const token = new Contract(record.contracts.MockToken.address, record.contracts.MockToken.abi, provider);
+
+    const linked: string = await escrow.token();
+    check("JobEscrow.token == MockToken", linked === record.contracts.MockToken.address, linked);
+    const admin: string = await escrow.admin();
+    check("JobEscrow.admin == recorded admin", admin === record.admin, admin);
+    const pending: string = await escrow.pendingAdmin();
+    check("JobEscrow.pendingAdmin == 0x0", pending === ZeroAddress, pending);
+    const window: bigint = await escrow.DISPUTE_WINDOW();
+    check("JobEscrow.DISPUTE_WINDOW == 72h", window === 259_200n && Number(window) === record.disputeWindowSeconds, `${window}s`);
+    const maxCategory: bigint = await escrow.MAX_WORK_CATEGORY_CODE();
+    check("JobEscrow.MAX_WORK_CATEGORY_CODE == 6", maxCategory === 6n, `${maxCategory}`);
+    const symbol: string = await token.symbol();
+    check("MockToken.symbol == SLOT", symbol === "SLOT", symbol);
+    const decimals: bigint = await token.decimals();
+    check("MockToken.decimals == 18", decimals === 18n, `${decimals}`);
+  } catch (e) {
+    check("JobEscrow / MockToken state readable with recorded ABI", false, (e as Error).message.split("\n")[0]);
   }
 
   return results;

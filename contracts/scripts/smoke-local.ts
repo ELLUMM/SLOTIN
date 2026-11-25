@@ -1,7 +1,10 @@
 /**
  * Exercises the deployed contracts over the local node's JSON-RPC (not the in-process test network):
  * normal approval, 72h timeout claim (via evm_setNextBlockTimestamp), dispute + settlement, mutual
- * cancellation and offer versioning (stale responses after a re-offer). Uses the addresses from deployments/localhost.json. LOCAL ONLY: it moves chain time.
+ * cancellation, offer versioning (stale responses after a re-offer), work category / terms hash
+ * recording and checking, and the actor recorded in JobFinalized.
+ * Terms hashes here are stand-ins (keccak of a label); the canonical terms hashing module is
+ * planned for the backend/frontend stages. Uses the addresses from deployments/localhost.json. LOCAL ONLY: it moves chain time.
  *
  * Usage: npm run node            (separate terminal)
  *        npm run deploy:local
@@ -28,6 +31,8 @@ const escrowAddress = record.contracts.JobEscrow.address;
 
 const HOUR = 3600n;
 const WAGE = ethers.parseUnits("50", 18);
+const CAFE = 1;
+const termsHashFor = (label: string) => ethers.id(`slotin smoke terms: ${label}`);
 const STATUS = ["NONE", "FUNDED", "OFFERED", "HIRED", "DISPUTED", "PAID", "CANCELLED", "REFUNDED"];
 const COMPLETION = ["NONE", "NORMAL", "TIMEOUT", "DISPUTE_PAID", "DISPUTE_REFUNDED", "CANCELLED_BY_EMPLOYER", "EXPIRED", "CANCELLED_MUTUAL"];
 
@@ -49,16 +54,29 @@ async function send(txPromise: Promise<{ wait(): Promise<unknown> }>) {
   const tx = await txPromise;
   await tx.wait();
 }
-async function newHiredJob() {
+async function newHiredJob(label: string, category = CAFE) {
   const start = (await now()) + 24n * HOUR;
   const end = start + 8n * HOUR;
   const jobId = await escrow.nextJobId();
-  await send(escrow.connect(employer).createJob(WAGE, start, end));
+  const termsHash = termsHashFor(label);
+  await send(escrow.connect(employer).createJob(WAGE, start, end, category, termsHash));
   await send(escrow.connect(employer).hireWorker(jobId, worker.address));
-  // The UI reads the current offer's nonce and includes it in the response.
+  // The UI reads the current offer's nonce and passes the terms hash it computed from the shown terms.
   const offerNonce = (await escrow.getJob(jobId)).offerNonce;
-  await send(escrow.connect(worker).acceptHire(jobId, offerNonce));
-  return { jobId, start, end };
+  await send(escrow.connect(worker).acceptHire(jobId, offerNonce, termsHash));
+  return { jobId, start, end, termsHash };
+}
+async function jobLogs(jobId: bigint) {
+  const logs = await ethers.provider.getLogs({
+    address: escrowAddress,
+    fromBlock: record.deployBlock,
+    toBlock: "latest",
+    topics: [null, ethers.zeroPadValue(ethers.toBeHex(jobId), 32)],
+  });
+  return logs.map((l) => escrow.interface.parseLog(l)!);
+}
+async function finalActor(jobId: bigint) {
+  return (await jobLogs(jobId)).find((e) => e.name === "JobFinalized")!.args.actor as string;
 }
 async function revertName(call: Promise<unknown>) {
   try {
@@ -77,13 +95,7 @@ async function lockedSum() {
   return sum;
 }
 async function eventNames(jobId: bigint) {
-  const logs = await ethers.provider.getLogs({
-    address: escrowAddress,
-    fromBlock: record.deployBlock,
-    toBlock: "latest",
-    topics: [null, ethers.zeroPadValue(ethers.toBeHex(jobId), 32)],
-  });
-  return logs.map((l) => escrow.interface.parseLog(l)!.name).join(" > ");
+  return (await jobLogs(jobId)).map((e) => e.name).join(" > ");
 }
 
 console.log(`Local smoke test on chain ${chainId}, JobEscrow ${escrowAddress}`);
@@ -97,20 +109,25 @@ expectEq("employer role granted by admin", await escrow.isEmployer(employer.addr
 // 1) Normal completion approval
 console.log("1) create > offer > accept > approveCompletion");
 {
-  const job = await newHiredJob();
+  const job = await newHiredJob("approve");
+  const stored = await escrow.getJob(job.jobId);
+  expectEq("stored workCategoryCode / termsHash", `${stored.workCategoryCode}/${stored.termsHash}`, `${CAFE}/${job.termsHash}`);
+  const created = (await jobLogs(job.jobId)).find((e) => e.name === "JobCreated")!;
+  expectEq("JobCreated workCategoryCode / termsHash", `${created.args.workCategoryCode}/${created.args.termsHash}`, `${CAFE}/${job.termsHash}`);
   const before = await token.balanceOf(worker.address);
   await travelTo(job.end);
   await send(escrow.connect(employer).approveCompletion(job.jobId));
   const j = await escrow.getJob(job.jobId);
   expectEq("status / completion", `${STATUS[Number(j.status)]}/${COMPLETION[Number(j.completionType)]}`, "PAID/NORMAL");
   expectEq("worker received wage", (await token.balanceOf(worker.address)) - before, WAGE);
+  expectEq("JobFinalized actor = employer", await finalActor(job.jobId), employer.address);
   console.log(`  events: ${await eventNames(job.jobId)}`);
 }
 
 // 2) 72h timeout claim via node time travel
 console.log("2) create > offer > accept > (72h, no response) > claimPayment");
 {
-  const job = await newHiredJob();
+  const job = await newHiredJob("timeout");
   const deadline = await escrow.paymentDeadline(job.jobId);
   expectEq("paymentDeadline = workEnd + 72h", deadline, job.end + 72n * HOUR);
   await travelTo(deadline - 2n); // next tx is mined at deadline - 1
@@ -122,12 +139,13 @@ console.log("2) create > offer > accept > (72h, no response) > claimPayment");
   const j = await escrow.getJob(job.jobId);
   expectEq("status / completion", `${STATUS[Number(j.status)]}/${COMPLETION[Number(j.completionType)]}`, "PAID/TIMEOUT");
   expectEq("worker received wage", (await token.balanceOf(worker.address)) - before, WAGE);
+  expectEq("JobFinalized actor = worker", await finalActor(job.jobId), worker.address);
 }
 
 // 3) Dispute and mutually agreed settlement (refund)
 console.log("3) create > offer > accept > raiseDispute > propose(refund) > agree");
 {
-  const job = await newHiredJob();
+  const job = await newHiredJob("dispute");
   await travelTo(job.start);
   await send(escrow.connect(employer).raiseDispute(job.jobId));
   await send(escrow.connect(employer).proposeSettlement(job.jobId, 2)); // REFUND_EMPLOYER
@@ -138,13 +156,14 @@ console.log("3) create > offer > accept > raiseDispute > propose(refund) > agree
   const j = await escrow.getJob(job.jobId);
   expectEq("status / completion", `${STATUS[Number(j.status)]}/${COMPLETION[Number(j.completionType)]}`, "REFUNDED/DISPUTE_REFUNDED");
   expectEq("employer refunded", (await token.balanceOf(employer.address)) - before, WAGE);
+  expectEq("JobFinalized actor = worker (agreed)", await finalActor(job.jobId), worker.address);
   console.log(`  events: ${await eventNames(job.jobId)}`);
 }
 
 // 4) Mutual cancellation before work start
 console.log("4) create > offer > accept > requestCancellation > agreeCancellation");
 {
-  const job = await newHiredJob();
+  const job = await newHiredJob("mutual cancel");
   await send(escrow.connect(worker).requestCancellation(job.jobId));
   expectEq("pendingCancellationRequester", await escrow.pendingCancellationRequester(job.jobId), worker.address);
   const nonce = (await escrow.getJob(job.jobId)).cancelNonce;
@@ -153,22 +172,25 @@ console.log("4) create > offer > accept > requestCancellation > agreeCancellatio
   const j = await escrow.getJob(job.jobId);
   expectEq("status / completion", `${STATUS[Number(j.status)]}/${COMPLETION[Number(j.completionType)]}`, "CANCELLED/CANCELLED_MUTUAL");
   expectEq("employer refunded", (await token.balanceOf(employer.address)) - before, WAGE);
+  expectEq("JobFinalized actor = employer (agreed)", await finalActor(job.jobId), employer.address);
 }
 
 // 5) Offer versioning: responses for an earlier offer do not apply to a re-offer to the same worker
-console.log("5) create > offer(1) > withdraw(1) > re-offer(2) > stale accept(1) fails > accept(2)");
+console.log("5) create > offer(1) > withdraw(1) > re-offer(2) > stale accept(1) fails > wrong terms fails > accept(2)");
 {
   const start = (await now()) + 24n * HOUR;
   const jobId = await escrow.nextJobId();
-  await send(escrow.connect(employer).createJob(WAGE, start, start + 8n * HOUR));
+  const termsHash = termsHashFor("re-offer");
+  await send(escrow.connect(employer).createJob(WAGE, start, start + 8n * HOUR, CAFE, termsHash));
   await send(escrow.connect(employer).hireWorker(jobId, worker.address));
   await send(escrow.connect(employer).withdrawOffer(jobId, 1));
   await send(escrow.connect(employer).hireWorker(jobId, worker.address));
   expectEq("offerNonce after re-offer", (await escrow.getJob(jobId)).offerNonce, 2n);
-  expectEq("stale accept(1)", await revertName(escrow.connect(worker).acceptHire.staticCall(jobId, 1)), "OfferNonceMismatch");
+  expectEq("stale accept(1)", await revertName(escrow.connect(worker).acceptHire.staticCall(jobId, 1, termsHash)), "OfferNonceMismatch");
+  expectEq("accept(2) with other terms", await revertName(escrow.connect(worker).acceptHire.staticCall(jobId, 2, termsHashFor("other"))), "TermsHashMismatch");
   expectEq("stale reject(1)", await revertName(escrow.connect(worker).rejectOffer.staticCall(jobId, 1)), "OfferNonceMismatch");
   expectEq("stale withdraw(1)", await revertName(escrow.connect(employer).withdrawOffer.staticCall(jobId, 1)), "OfferNonceMismatch");
-  await send(escrow.connect(worker).acceptHire(jobId, 2));
+  await send(escrow.connect(worker).acceptHire(jobId, 2, termsHash));
   const j = await escrow.getJob(jobId);
   expectEq("status after accept(2)", STATUS[Number(j.status)], "HIRED");
   const offerLogs = await ethers.provider.getLogs({
@@ -183,9 +205,22 @@ console.log("5) create > offer(1) > withdraw(1) > re-offer(2) > stale accept(1) 
     .map((e) => `${e.name}(${e.args.nonce})`)
     .join(" > ");
   expectEq("offer events with nonce", linked, "WorkerOffered(1) > OfferWithdrawn(1) > WorkerOffered(2) > WorkerHired(2)");
+  const hiredEvent = offerLogs.map((l) => escrow.interface.parseLog(l)!).find((e) => e.name === "WorkerHired")!;
+  expectEq("WorkerHired termsHash = recorded", hiredEvent.args.termsHash, termsHash);
   // close it so the invariant check below covers a settled job too
   await send(escrow.connect(worker).requestCancellation(jobId));
   await send(escrow.connect(employer).agreeCancellation(jobId, (await escrow.getJob(jobId)).cancelNonce));
+}
+
+// 6) Creation input checks over RPC (no state change)
+console.log("6) createJob rejects work category 0 / 7 and a zero terms hash");
+{
+  const start = (await now()) + 24n * HOUR;
+  const end = start + 8n * HOUR;
+  for (const code of [0, 7]) {
+    expectEq(`category ${code}`, await revertName(escrow.connect(employer).createJob.staticCall(WAGE, start, end, code, termsHashFor("x"))), "InvalidWorkCategory");
+  }
+  expectEq("zero terms hash", await revertName(escrow.connect(employer).createJob.staticCall(WAGE, start, end, CAFE, ethers.ZeroHash)), "InvalidTermsHash");
 }
 
 // Fund invariant over everything on this deployment

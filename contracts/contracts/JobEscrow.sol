@@ -7,7 +7,8 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 /// @title JobEscrow
 /// @notice Holds each job's wage in escrow and moves it only according to fixed rules.
-/// @dev Employer role management, job creation with deposit, hiring offers, pre-hire closing
+/// @dev Employer role management, job creation with deposit (work category and terms hash fixed
+///      on-chain), hiring offers, pre-hire closing
 ///      (cancel / expire), mutual cancellation after hiring, completion approval, timeout claim,
 ///      employer dispute and mutually agreed settlement.
 ///      There is no admin withdrawal, sweep, forced settlement, pause or upgrade path.
@@ -59,10 +60,12 @@ contract JobEscrow is ReentrancyGuard {
         uint64 workStart;
         Status status;
         CompletionType completionType;
+        uint16 workCategoryCode; // work category (1..MAX_WORK_CATEGORY_CODE), fixed at creation
         address worker; // offered worker (OFFERED) or hired worker (HIRED and later); zero otherwise
         uint64 workEnd;
         uint32 offerNonce; // version of the latest hiring offer (incremented on each offer, never reset)
         uint256 wage;
+        bytes32 termsHash; // hash of the canonical off-chain work terms, fixed at creation (never zero)
         address cancelRequester; // pending mutual-cancellation requester; void once now >= workStart
         uint64 cancelNonce; // version of the latest cancellation request (incremented on each request)
         address proposer; // proposer of the pending settlement; zero if none
@@ -72,6 +75,11 @@ contract JobEscrow is ReentrancyGuard {
 
     /// @notice Employer response window after work end. Fixed; there is no setter.
     uint256 public constant DISPUTE_WINDOW = 72 hours;
+
+    /// @notice Highest defined work category code. Codes are 1..MAX_WORK_CATEGORY_CODE
+    ///         (1 cafe, 2 restaurant hall/serving, 3 restaurant kitchen, 4 convenience store,
+    ///         5 general retail, 6 other); 0 means unspecified and is rejected.
+    uint16 public constant MAX_WORK_CATEGORY_CODE = 6;
 
     // ---------------------------------------------------------------------
     // Storage
@@ -96,11 +104,19 @@ contract JobEscrow is ReentrancyGuard {
     event EmployerGranted(address indexed account);
     event EmployerRevoked(address indexed account);
 
-    event JobCreated(uint256 indexed jobId, address indexed employer, uint256 wage, uint64 workStart, uint64 workEnd);
+    event JobCreated(
+        uint256 indexed jobId,
+        address indexed employer,
+        uint16 indexed workCategoryCode,
+        uint256 wage,
+        uint64 workStart,
+        uint64 workEnd,
+        bytes32 termsHash
+    );
     event WorkerOffered(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
     event OfferWithdrawn(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
     event OfferRejected(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
-    event WorkerHired(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
+    event WorkerHired(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce, bytes32 termsHash);
     event CancellationRequested(uint256 indexed jobId, address indexed requester, uint64 nonce);
     event CancellationRejected(uint256 indexed jobId, address indexed requester, address indexed rejecter, uint64 nonce);
     event DisputeRaised(uint256 indexed jobId, address indexed employer, address indexed worker);
@@ -109,6 +125,8 @@ contract JobEscrow is ReentrancyGuard {
     event SettlementWithdrawn(uint256 indexed jobId, address indexed proposer, uint64 nonce);
 
     /// @notice Emitted exactly once per job when it reaches a final state and funds leave escrow.
+    ///         `actor` is the account whose call finalized the job (not tx.origin / tx.from, so it stays
+    ///         correct when calls are relayed).
     event JobFinalized(
         uint256 indexed jobId,
         address indexed employer,
@@ -116,7 +134,8 @@ contract JobEscrow is ReentrancyGuard {
         Status status,
         CompletionType completionType,
         address recipient,
-        uint256 amount
+        uint256 amount,
+        address actor
     );
 
     // ---------------------------------------------------------------------
@@ -130,12 +149,15 @@ contract JobEscrow is ReentrancyGuard {
     error NotEmployer(address account);
     error InvalidWage();
     error InvalidSchedule();
+    error InvalidWorkCategory(uint16 code);
+    error InvalidTermsHash();
     error DepositMismatch(uint256 expected, uint256 received);
     error JobNotFound(uint256 jobId);
     error NotJobEmployer(uint256 jobId);
     error NotOfferedWorker(uint256 jobId);
     error InvalidWorker();
     error OfferNonceMismatch(uint256 jobId, uint32 current, uint32 provided);
+    error TermsHashMismatch(uint256 jobId, bytes32 current, bytes32 provided);
     error InvalidStatus(uint256 jobId, Status current);
     error WorkAlreadyStarted(uint256 jobId);
     error WorkNotStarted(uint256 jobId);
@@ -210,8 +232,10 @@ contract JobEscrow is ReentrancyGuard {
     // ---------------------------------------------------------------------
 
     /// @notice Creates a job and deposits `wage` tokens from the caller in the same transaction.
+    ///         `workCategoryCode` and `termsHash` (hash of the canonical off-chain work terms) are fixed
+    ///         for the life of the job.
     /// @dev Requires prior ERC-20 approval. Reverts unless the escrow balance increases by exactly `wage`.
-    function createJob(uint256 wage, uint64 workStart, uint64 workEnd)
+    function createJob(uint256 wage, uint64 workStart, uint64 workEnd, uint16 workCategoryCode, bytes32 termsHash)
         external
         nonReentrant
         returns (uint256 jobId)
@@ -219,6 +243,10 @@ contract JobEscrow is ReentrancyGuard {
         if (!isEmployer[msg.sender]) revert NotEmployer(msg.sender);
         if (wage == 0) revert InvalidWage();
         if (workStart <= block.timestamp || workEnd <= workStart) revert InvalidSchedule();
+        if (workCategoryCode == 0 || workCategoryCode > MAX_WORK_CATEGORY_CODE) {
+            revert InvalidWorkCategory(workCategoryCode);
+        }
+        if (termsHash == bytes32(0)) revert InvalidTermsHash();
 
         jobId = nextJobId++;
         _jobs[jobId] = Job({
@@ -226,10 +254,12 @@ contract JobEscrow is ReentrancyGuard {
             workStart: workStart,
             status: Status.FUNDED,
             completionType: CompletionType.NONE,
+            workCategoryCode: workCategoryCode,
             worker: address(0),
             workEnd: workEnd,
             offerNonce: 0,
             wage: wage,
+            termsHash: termsHash,
             cancelRequester: address(0),
             cancelNonce: 0,
             proposer: address(0),
@@ -242,7 +272,7 @@ contract JobEscrow is ReentrancyGuard {
         uint256 received = token.balanceOf(address(this)) - balanceBefore;
         if (received != wage) revert DepositMismatch(wage, received);
 
-        emit JobCreated(jobId, msg.sender, wage, workStart, workEnd);
+        emit JobCreated(jobId, msg.sender, workCategoryCode, wage, workStart, workEnd, termsHash);
     }
 
     // ---------------------------------------------------------------------
@@ -293,18 +323,21 @@ contract JobEscrow is ReentrancyGuard {
         emit OfferRejected(jobId, job.employer, msg.sender, nonce);
     }
 
-    /// @notice Offered worker accepts offer `nonce`. Checks the employer's current role at acceptance time,
-    ///         so a revoked employer's pending offer cannot be accepted until the role is granted again.
-    function acceptHire(uint256 jobId, uint32 nonce) external {
+    /// @notice Offered worker accepts offer `nonce` under the work terms identified by `termsHash`,
+    ///         which must equal the hash recorded at job creation. Checks the employer's current role at
+    ///         acceptance time, so a revoked employer's pending offer cannot be accepted until the role is
+    ///         granted again.
+    function acceptHire(uint256 jobId, uint32 nonce, bytes32 termsHash) external {
         Job storage job = _existingJob(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
         if (msg.sender != job.worker) revert NotOfferedWorker(jobId);
         _requireBeforeStart(jobId, job);
         _requireOfferNonce(jobId, job, nonce);
+        if (termsHash != job.termsHash) revert TermsHashMismatch(jobId, job.termsHash, termsHash);
         if (!isEmployer[job.employer]) revert NotEmployer(job.employer);
 
         job.status = Status.HIRED;
-        emit WorkerHired(jobId, job.employer, msg.sender, nonce);
+        emit WorkerHired(jobId, job.employer, msg.sender, nonce, termsHash);
     }
 
     // ---------------------------------------------------------------------
@@ -569,6 +602,7 @@ contract JobEscrow is ReentrancyGuard {
 
     /// @dev Single exit point for funds. Effects before interaction: the final state is written
     ///      and JobFinalized emitted before tokens move. `recipient` is always the job's employer or worker.
+    ///      The actor is the direct caller of the finalizing function (to become _msgSender() with ERC-2771).
     function _finalize(
         uint256 jobId,
         Job storage job,
@@ -582,7 +616,7 @@ contract JobEscrow is ReentrancyGuard {
         _clearSettlement(job); // nonces are kept as history
 
         uint256 amount = job.wage;
-        emit JobFinalized(jobId, job.employer, job.worker, finalStatus, completionType, recipient, amount);
+        emit JobFinalized(jobId, job.employer, job.worker, finalStatus, completionType, recipient, amount, msg.sender);
         token.safeTransfer(recipient, amount);
     }
 }

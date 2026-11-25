@@ -104,7 +104,7 @@ describe("JobEscrow: dispute settlement (propose / agree / reject / withdraw)", 
         const tx = escrow.connect(responder).agreeSettlement(jobId, 1n, c.outcome);
         await expect(tx)
           .to.emit(escrow, "JobFinalized")
-          .withArgs(jobId, employer.address, worker.address, finalStatus, completion, recipient.address, wage);
+          .withArgs(jobId, employer.address, worker.address, finalStatus, completion, recipient.address, wage, responder.address);
         await expect(tx).to.changeTokenBalances(ethers, token, [recipient.address, escrowAddress], [wage, -wage]);
 
         const job = await escrow.getJob(jobId);
@@ -275,7 +275,7 @@ describe("JobEscrow: dispute settlement (propose / agree / reject / withdraw)", 
 
       await expect(escrow.connect(worker).agreeSettlement(jobId, 2n, REFUND_EMPLOYER))
         .to.emit(escrow, "JobFinalized")
-        .withArgs(jobId, employer.address, worker.address, Status.REFUNDED, CompletionType.DISPUTE_REFUNDED, employer.address, wage);
+        .withArgs(jobId, employer.address, worker.address, Status.REFUNDED, CompletionType.DISPUTE_REFUNDED, employer.address, wage, worker.address);
     });
 
     it("allows unlimited re-proposals; nonce increases monotonically", async function () {

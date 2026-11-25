@@ -2,13 +2,17 @@ import { expect } from "chai";
 import {
   atTimestamp,
   CompletionType,
+  createJob,
   deployEscrowFixture,
   ethers,
   HOUR,
+  MAX_WORK_CATEGORY_CODE,
   networkHelpers,
   schedule,
   Status,
+  TERMS_HASH,
   WAGE,
+  WorkCategory,
 } from "./helpers/jobEscrow.js";
 
 describe("JobEscrow: createJob (atomic deposit)", function () {
@@ -16,9 +20,9 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     const { escrow, token, escrowAddress, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
     const { workStart, workEnd } = await schedule();
 
-    await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd))
+    await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH))
       .to.emit(escrow, "JobCreated")
-      .withArgs(1n, employer.address, WAGE, workStart, workEnd);
+      .withArgs(1n, employer.address, WorkCategory.CAFE, WAGE, workStart, workEnd, TERMS_HASH);
 
     expect(await token.balanceOf(escrowAddress)).to.equal(WAGE);
     expect(await escrow.nextJobId()).to.equal(2n);
@@ -31,13 +35,15 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     expect(job.workEnd).to.equal(workEnd);
     expect(job.status).to.equal(Status.FUNDED);
     expect(job.completionType).to.equal(CompletionType.NONE);
+    expect(job.workCategoryCode).to.equal(WorkCategory.CAFE);
+    expect(job.termsHash).to.equal(TERMS_HASH);
   });
 
   it("moves tokens from the employer to the escrow", async function () {
     const { escrow, token, escrowAddress, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
     const { workStart, workEnd } = await schedule();
 
-    await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd)).to.changeTokenBalances(
+    await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.changeTokenBalances(
       ethers,
       token,
       [employer.address, escrowAddress],
@@ -49,9 +55,9 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     const { escrow, employer, employer2 } = await networkHelpers.loadFixture(deployEscrowFixture);
     const { workStart, workEnd } = await schedule();
 
-    expect(await escrow.connect(employer).createJob.staticCall(WAGE, workStart, workEnd)).to.equal(1n);
-    await escrow.connect(employer).createJob(WAGE, workStart, workEnd);
-    await escrow.connect(employer2).createJob(WAGE, workStart, workEnd);
+    expect(await escrow.connect(employer).createJob.staticCall(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.equal(1n);
+    await escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH);
+    await escrow.connect(employer2).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH);
 
     expect((await escrow.getJob(1n)).employer).to.equal(employer.address);
     expect((await escrow.getJob(2n)).employer).to.equal(employer2.address);
@@ -65,7 +71,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       await token.connect(outsider).approve(escrowAddress, ethers.MaxUint256);
       const { workStart, workEnd } = await schedule();
 
-      await expect(escrow.connect(outsider).createJob(WAGE, workStart, workEnd))
+      await expect(escrow.connect(outsider).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH))
         .to.be.revertedWithCustomError(escrow, "NotEmployer")
         .withArgs(outsider.address);
     });
@@ -75,7 +81,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       await escrow.connect(admin).revokeEmployer(employer.address);
       const { workStart, workEnd } = await schedule();
 
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd))
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH))
         .to.be.revertedWithCustomError(escrow, "NotEmployer")
         .withArgs(employer.address);
     });
@@ -84,7 +90,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       const { escrow, admin } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { workStart, workEnd } = await schedule();
 
-      await expect(escrow.connect(admin).createJob(WAGE, workStart, workEnd)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(admin).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.be.revertedWithCustomError(
         escrow,
         "NotEmployer",
       );
@@ -99,9 +105,9 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       await token.connect(admin).faucet();
       await token.connect(admin).approve(escrowAddress, WAGE);
       const { workStart, workEnd } = await schedule();
-      await expect(escrow.connect(admin).createJob(WAGE, workStart, workEnd))
+      await expect(escrow.connect(admin).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH))
         .to.emit(escrow, "JobCreated")
-        .withArgs(1n, admin.address, WAGE, workStart, workEnd);
+        .withArgs(1n, admin.address, WorkCategory.CAFE, WAGE, workStart, workEnd, TERMS_HASH);
     });
   });
 
@@ -109,7 +115,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     it("rejects a zero wage", async function () {
       const { escrow, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { workStart, workEnd } = await schedule();
-      await expect(escrow.connect(employer).createJob(0n, workStart, workEnd)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(employer).createJob(0n, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.be.revertedWithCustomError(
         escrow,
         "InvalidWage",
       );
@@ -122,13 +128,13 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       const workEnd = workStart + HOUR;
 
       await atTimestamp(workStart); // now == workStart
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.be.revertedWithCustomError(
         escrow,
         "InvalidSchedule",
       );
 
       await expect(
-        escrow.connect(employer).createJob(WAGE, now - HOUR, workEnd), // past start
+        escrow.connect(employer).createJob(WAGE, now - HOUR, workEnd, WorkCategory.CAFE, TERMS_HASH), // past start
       ).to.be.revertedWithCustomError(escrow, "InvalidSchedule");
     });
 
@@ -138,7 +144,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       const workStart = now + HOUR;
 
       await atTimestamp(workStart - 1n);
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workStart + HOUR)).to.emit(
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workStart + HOUR, WorkCategory.CAFE, TERMS_HASH)).to.emit(
         escrow,
         "JobCreated",
       );
@@ -148,12 +154,12 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       const { escrow, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { workStart } = await schedule();
 
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workStart)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workStart, WorkCategory.CAFE, TERMS_HASH)).to.be.revertedWithCustomError(
         escrow,
         "InvalidSchedule",
       );
       await expect(
-        escrow.connect(employer).createJob(WAGE, workStart, workStart - 1n),
+        escrow.connect(employer).createJob(WAGE, workStart, workStart - 1n, WorkCategory.CAFE, TERMS_HASH),
       ).to.be.revertedWithCustomError(escrow, "InvalidSchedule");
     });
   });
@@ -164,7 +170,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       await token.connect(employer).approve(escrowAddress, WAGE - 1n);
       const { workStart, workEnd } = await schedule();
 
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.be.revertedWithCustomError(
         token,
         "ERC20InsufficientAllowance",
       );
@@ -179,7 +185,7 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
       await token.connect(worker2).approve(escrowAddress, ethers.MaxUint256);
       const { workStart, workEnd } = await schedule();
 
-      await expect(escrow.connect(worker2).createJob(WAGE, workStart, workEnd)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(worker2).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.be.revertedWithCustomError(
         token,
         "ERC20InsufficientBalance",
       );
@@ -200,14 +206,89 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
 
       await hostile.setFeeBps(100); // 1% burned on transfer
       const received = WAGE - WAGE / 100n;
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd))
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH))
         .to.be.revertedWithCustomError(escrow, "DepositMismatch")
         .withArgs(WAGE, received);
       expect(await escrow.nextJobId()).to.equal(1n);
       expect(await hostile.balanceOf(escrowAddress)).to.equal(0n);
 
       await hostile.setFeeBps(0); // same token without fee works
-      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd)).to.emit(escrow, "JobCreated");
+      await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, TERMS_HASH)).to.emit(escrow, "JobCreated");
+    });
+  });
+  describe("work category and terms hash", function () {
+    it("records every defined work category code (1..6) with its terms hash, in storage and in JobCreated", async function () {
+      const { escrow, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
+      expect(await escrow.MAX_WORK_CATEGORY_CODE()).to.equal(MAX_WORK_CATEGORY_CODE);
+
+      for (let code = 1n; code <= MAX_WORK_CATEGORY_CODE; code++) {
+        const { workStart, workEnd } = await schedule();
+        const termsHash = ethers.id(`terms for category ${code}`);
+        const jobId = await escrow.nextJobId();
+        await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, code, termsHash))
+          .to.emit(escrow, "JobCreated")
+          .withArgs(jobId, employer.address, code, WAGE, workStart, workEnd, termsHash);
+        const job = await escrow.getJob(jobId);
+        expect([job.workCategoryCode, job.termsHash]).to.deep.equal([code, termsHash]);
+      }
+    });
+
+    it("rejects code 0 and undefined codes with InvalidWorkCategory, moving no funds", async function () {
+      const { escrow, token, escrowAddress, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
+      const { workStart, workEnd } = await schedule();
+      const balance = await token.balanceOf(employer.address);
+
+      for (const code of [0n, MAX_WORK_CATEGORY_CODE + 1n, 2n ** 16n - 1n]) {
+        await expect(escrow.connect(employer).createJob(WAGE, workStart, workEnd, code, TERMS_HASH))
+          .to.be.revertedWithCustomError(escrow, "InvalidWorkCategory")
+          .withArgs(code);
+      }
+      expect(await escrow.nextJobId()).to.equal(1n);
+      expect(await token.balanceOf(employer.address)).to.equal(balance);
+      expect(await token.balanceOf(escrowAddress)).to.equal(0n);
+    });
+
+    it("rejects the zero terms hash with InvalidTermsHash, moving no funds", async function () {
+      const { escrow, token, escrowAddress, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
+      const { workStart, workEnd } = await schedule();
+
+      await expect(
+        escrow.connect(employer).createJob(WAGE, workStart, workEnd, WorkCategory.CAFE, ethers.ZeroHash),
+      ).to.be.revertedWithCustomError(escrow, "InvalidTermsHash");
+      expect(await escrow.nextJobId()).to.equal(1n);
+      expect(await token.balanceOf(escrowAddress)).to.equal(0n);
+    });
+
+    it("keeps the existing check order: role, wage and schedule are checked before category and hash", async function () {
+      const { escrow, employer, outsider } = await networkHelpers.loadFixture(deployEscrowFixture);
+      const { workStart, workEnd } = await schedule();
+
+      await expect(
+        escrow.connect(outsider).createJob(WAGE, workStart, workEnd, 0n, ethers.ZeroHash),
+      ).to.be.revertedWithCustomError(escrow, "NotEmployer");
+      await expect(
+        escrow.connect(employer).createJob(0n, workStart, workEnd, 0n, ethers.ZeroHash),
+      ).to.be.revertedWithCustomError(escrow, "InvalidWage");
+      await expect(
+        escrow.connect(employer).createJob(WAGE, workStart, workStart, 0n, ethers.ZeroHash),
+      ).to.be.revertedWithCustomError(escrow, "InvalidSchedule");
+      await expect(
+        escrow.connect(employer).createJob(WAGE, workStart, workEnd, 0n, ethers.ZeroHash),
+      ).to.be.revertedWithCustomError(escrow, "InvalidWorkCategory");
+    });
+
+    it("supports per-category queries through the indexed workCategoryCode topic", async function () {
+      const { escrow, employer, employer2 } = await networkHelpers.loadFixture(deployEscrowFixture);
+      const a = await createJob(escrow, employer, { workCategoryCode: WorkCategory.CAFE });
+      const b = await createJob(escrow, employer2, { workCategoryCode: WorkCategory.RESTAURANT_KITCHEN });
+      const c = await createJob(escrow, employer2, { workCategoryCode: WorkCategory.CAFE });
+
+      const cafe = await escrow.queryFilter(escrow.filters.JobCreated(undefined, undefined, WorkCategory.CAFE));
+      expect(cafe.map((l) => l.args.jobId)).to.deep.equal([a.jobId, c.jobId]);
+      const kitchen = await escrow.queryFilter(
+        escrow.filters.JobCreated(undefined, undefined, WorkCategory.RESTAURANT_KITCHEN),
+      );
+      expect(kitchen.map((l) => l.args.jobId)).to.deep.equal([b.jobId]);
     });
   });
 });
