@@ -12,11 +12,26 @@ describe("JobEscrow: admin and employer role", function () {
     });
 
     it("rejects a zero token address", async function () {
-      const { escrow } = await networkHelpers.loadFixture(deployEscrowFixture);
-      await expect(ethers.deployContract("JobEscrow", [ethers.ZeroAddress])).to.be.revertedWithCustomError(
-        escrow,
-        "ZeroAddress",
-      );
+      const { escrow, forwarderAddress } = await networkHelpers.loadFixture(deployEscrowFixture);
+      await expect(
+        ethers.deployContract("JobEscrow", [ethers.ZeroAddress, forwarderAddress]),
+      ).to.be.revertedWithCustomError(escrow, "ZeroAddress");
+    });
+
+    it("rejects a zero forwarder address and fixes the trusted forwarder at deployment", async function () {
+      const { escrow, token, forwarderAddress } = await networkHelpers.loadFixture(deployEscrowFixture);
+      await expect(
+        ethers.deployContract("JobEscrow", [await token.getAddress(), ethers.ZeroAddress]),
+      ).to.be.revertedWithCustomError(escrow, "ZeroAddress");
+
+      expect(await escrow.trustedForwarder()).to.equal(forwarderAddress);
+      expect(await escrow.isTrustedForwarder(forwarderAddress)).to.equal(true);
+      // no setter: the only state-changing functions are the ones listed in the ABI test below
+      const setters: string[] = [];
+      escrow.interface.forEachFunction((f) => {
+        if (!f.constant && /forwarder/i.test(f.name)) setters.push(f.name);
+      });
+      expect(setters).to.deep.equal([]);
     });
   });
 

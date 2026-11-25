@@ -56,12 +56,20 @@ export function deadlineOf(job: { workEnd: bigint }) {
 
 const UNSETTLED = new Set<bigint>([Status.FUNDED, Status.OFFERED, Status.HIRED, Status.DISPUTED]);
 
-/** MockToken + JobEscrow, two approved employers with 1,000 SLOT each and max allowance. */
-export async function deployEscrowFixture() {
-  const [admin, employer, worker, worker2, outsider, employer2] = await ethers.getSigners();
+/** EIP-712 domain name of the SlotIn forwarder (OpenZeppelin ERC2771Forwarder, version "1"). */
+export const FORWARDER_NAME = "SlotInForwarder";
 
-  const token = await ethers.deployContract("MockToken");
-  const escrow = await ethers.deployContract("JobEscrow", [await token.getAddress()]);
+/**
+ * ERC2771Forwarder + MockToken + JobEscrow (both trusting the forwarder), two approved employers with
+ * 1,000 SLOT each and max allowance. `relayer` only pays gas; it holds no role.
+ */
+export async function deployEscrowFixture() {
+  const [admin, employer, worker, worker2, outsider, employer2, relayer] = await ethers.getSigners();
+
+  const forwarder = await ethers.deployContract("ERC2771Forwarder", [FORWARDER_NAME]);
+  const forwarderAddress = await forwarder.getAddress();
+  const token = await ethers.deployContract("MockToken", [forwarderAddress]);
+  const escrow = await ethers.deployContract("JobEscrow", [await token.getAddress(), forwarderAddress]);
   const escrowAddress = await escrow.getAddress();
 
   await escrow.connect(admin).grantEmployer(employer.address);
@@ -72,7 +80,20 @@ export async function deployEscrowFixture() {
     await token.connect(signer).approve(escrowAddress, ethers.MaxUint256);
   }
 
-  return { token, escrow, escrowAddress, admin, employer, worker, worker2, outsider, employer2 };
+  return {
+    token,
+    escrow,
+    escrowAddress,
+    forwarder,
+    forwarderAddress,
+    admin,
+    employer,
+    worker,
+    worker2,
+    outsider,
+    employer2,
+    relayer,
+  };
 }
 
 type Fixture = Awaited<ReturnType<typeof deployEscrowFixture>>;

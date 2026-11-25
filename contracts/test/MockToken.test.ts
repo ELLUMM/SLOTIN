@@ -8,7 +8,8 @@ const FAUCET_AMOUNT = ethers.parseUnits("1000", 18);
 describe("MockToken", function () {
   async function deployFixture() {
     const [deployer, alice, bob] = await ethers.getSigners();
-    const token = await ethers.deployContract("MockToken");
+    const forwarder = await ethers.deployContract("ERC2771Forwarder", ["SlotInForwarder"]);
+    const token = await ethers.deployContract("MockToken", [await forwarder.getAddress()]);
     return { token, deployer, alice, bob };
   }
 

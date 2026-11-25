@@ -194,9 +194,9 @@ describe("JobEscrow: createJob (atomic deposit)", function () {
     });
 
     it("rejects a fee-on-transfer deposit via the balance-difference check", async function () {
-      const { admin, employer } = await networkHelpers.loadFixture(deployEscrowFixture);
+      const { admin, employer, forwarderAddress } = await networkHelpers.loadFixture(deployEscrowFixture);
       const hostile = await ethers.deployContract("HostileToken");
-      const escrow = await ethers.deployContract("JobEscrow", [await hostile.getAddress()]);
+      const escrow = await ethers.deployContract("JobEscrow", [await hostile.getAddress(), forwarderAddress]);
       const escrowAddress = await escrow.getAddress();
 
       await escrow.connect(admin).grantEmployer(employer.address);

@@ -1,13 +1,18 @@
 /**
- * Deploys MockToken, then JobEscrow(MockToken), verifies the result against the live chain and
- * writes deployments/<network>.json (atomically replacing any previous record).
+ * Deploys the OpenZeppelin ERC2771Forwarder, then MockToken(forwarder), then
+ * JobEscrow(MockToken, forwarder), verifies the result against the live chain and writes
+ * deployments/<network>.json (atomically replacing any previous record).
+ * Run it once per deployment: a second run deploys again and replaces the record.
  *
  * Usage (local): npm run node   (separate terminal)
  *                npm run deploy:local
  */
 import hre, { network } from "hardhat";
 import {
+  ARTIFACT_NAMES,
   assertExpectedChain,
+  type ContractName,
+  FORWARDER_NAME,
   type DeployedContract,
   type DeploymentRecord,
   printResults,
@@ -24,14 +29,14 @@ assertExpectedChain(networkName, chainId); // refuses unknown networks / wrong c
 const [deployer] = await ethers.getSigners();
 console.log(`Network ${networkName} (chainId ${chainId}), deployer ${deployer.address}`);
 
-async function deploy(name: "MockToken" | "JobEscrow", args: unknown[]): Promise<DeployedContract> {
-  const contract = await ethers.deployContract(name, args, deployer);
+async function deploy(name: ContractName, args: unknown[]): Promise<DeployedContract> {
+  const contract = await ethers.deployContract(ARTIFACT_NAMES[name], args, deployer);
   await contract.waitForDeployment();
   const tx = contract.deploymentTransaction();
   if (tx === null) throw new Error(`${name}: missing deployment transaction`);
   const receipt = await tx.wait();
   if (receipt === null || receipt.status !== 1) throw new Error(`${name}: deployment transaction failed`);
-  const artifact = await hre.artifacts.readArtifact(name);
+  const artifact = await hre.artifacts.readArtifact(ARTIFACT_NAMES[name]);
   const deployed: DeployedContract = {
     address: await contract.getAddress(),
     deployTxHash: receipt.hash,
@@ -43,10 +48,12 @@ async function deploy(name: "MockToken" | "JobEscrow", args: unknown[]): Promise
   return deployed;
 }
 
-const mockToken = await deploy("MockToken", []);
-const jobEscrow = await deploy("JobEscrow", [mockToken.address]);
+const forwarder = await deploy("Forwarder", [FORWARDER_NAME]);
+const mockToken = await deploy("MockToken", [forwarder.address]);
+const jobEscrow = await deploy("JobEscrow", [mockToken.address, forwarder.address]);
 
 const escrow = await ethers.getContractAt("JobEscrow", jobEscrow.address);
+const domain = await (await ethers.getContractAt("ERC2771Forwarder", forwarder.address)).eip712Domain();
 const record: DeploymentRecord = {
   network: networkName,
   chainId: Number(chainId),
@@ -54,10 +61,11 @@ const record: DeploymentRecord = {
   deployer: deployer.address,
   admin: await escrow.admin(),
   disputeWindowSeconds: Number(await escrow.DISPUTE_WINDOW()),
-  // Event scanning starts here: JobEscrow emits nothing before its own deployment block.
-  deployBlock: jobEscrow.blockNumber,
-  deployBlockHash: jobEscrow.blockHash,
-  contracts: { MockToken: mockToken, JobEscrow: jobEscrow },
+  // Event scanning starts at the first contract of this deployment (the forwarder).
+  deployBlock: forwarder.blockNumber,
+  deployBlockHash: forwarder.blockHash,
+  forwarderDomain: { name: domain.name, version: domain.version },
+  contracts: { Forwarder: forwarder, MockToken: mockToken, JobEscrow: jobEscrow },
 };
 
 console.log("Verifying deployment against the chain:");

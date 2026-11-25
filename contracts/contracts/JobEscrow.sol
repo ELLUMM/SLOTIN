@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 
 /// @title JobEscrow
 /// @notice Holds each job's wage in escrow and moves it only according to fixed rules.
@@ -20,7 +21,12 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///        approveCompletion     workEnd <= now < deadline
 ///        claimPayment          deadline <= now
 ///      A DISPUTED job can only be closed by a settlement both parties agree to (no time limit).
-contract JobEscrow is ReentrancyGuard {
+///
+///      Gas sponsoring (ERC-2771): user functions identify the caller with _msgSender(), which is the
+///      signer of a request relayed through the single trusted forwarder fixed at deployment, or
+///      msg.sender for direct calls (the direct path stays open). Admin functions accept direct calls
+///      only and reject calls from the forwarder. tx.origin is never used.
+contract JobEscrow is ReentrancyGuard, ERC2771Context {
     using SafeERC20 for IERC20;
 
     // ---------------------------------------------------------------------
@@ -125,8 +131,8 @@ contract JobEscrow is ReentrancyGuard {
     event SettlementWithdrawn(uint256 indexed jobId, address indexed proposer, uint64 nonce);
 
     /// @notice Emitted exactly once per job when it reaches a final state and funds leave escrow.
-    ///         `actor` is the account whose call finalized the job (not tx.origin / tx.from, so it stays
-    ///         correct when calls are relayed).
+    ///         `actor` is the account that finalized the job (_msgSender(): the signer of a relayed
+    ///         request or the direct caller), never tx.origin / tx.from (the relayer when relayed).
     event JobFinalized(
         uint256 indexed jobId,
         address indexed employer,
@@ -144,6 +150,7 @@ contract JobEscrow is ReentrancyGuard {
 
     error ZeroAddress();
     error NotAdmin();
+    error ForwardedCallNotAllowed();
     error NotPendingAdmin();
     error RoleUnchanged(address account);
     error NotEmployer(address account);
@@ -182,18 +189,28 @@ contract JobEscrow is ReentrancyGuard {
     // Constructor
     // ---------------------------------------------------------------------
 
-    constructor(IERC20 token_) {
-        if (address(token_) == address(0)) revert ZeroAddress();
+    /// @param trustedForwarder_ The ERC-2771 forwarder trusted to relay signed user requests.
+    ///        Immutable (ERC2771Context); there is no setter.
+    constructor(IERC20 token_, address trustedForwarder_) ERC2771Context(trustedForwarder_) {
+        if (address(token_) == address(0) || trustedForwarder_ == address(0)) revert ZeroAddress();
         token = token_;
+        // The deployer is a direct caller; a constructor is never reached through the forwarder.
         admin = msg.sender;
         emit AdminTransferred(address(0), msg.sender);
     }
 
     // ---------------------------------------------------------------------
-    // Admin: role management only (no access to funds or jobs)
+    // Admin: role management only (no access to funds or jobs). Direct calls only:
+    // these functions use msg.sender on purpose and reject calls arriving via the forwarder.
     // ---------------------------------------------------------------------
 
+    modifier onlyDirect() {
+        if (isTrustedForwarder(msg.sender)) revert ForwardedCallNotAllowed();
+        _;
+    }
+
     modifier onlyAdmin() {
+        if (isTrustedForwarder(msg.sender)) revert ForwardedCallNotAllowed();
         if (msg.sender != admin) revert NotAdmin();
         _;
     }
@@ -205,7 +222,7 @@ contract JobEscrow is ReentrancyGuard {
     }
 
     /// @notice Completes the admin transfer. Only the pending admin can call this.
-    function acceptAdmin() external {
+    function acceptAdmin() external onlyDirect {
         if (msg.sender != pendingAdmin) revert NotPendingAdmin();
         emit AdminTransferred(admin, msg.sender);
         admin = msg.sender;
@@ -240,7 +257,8 @@ contract JobEscrow is ReentrancyGuard {
         nonReentrant
         returns (uint256 jobId)
     {
-        if (!isEmployer[msg.sender]) revert NotEmployer(msg.sender);
+        address employer = _msgSender();
+        if (!isEmployer[employer]) revert NotEmployer(employer);
         if (wage == 0) revert InvalidWage();
         if (workStart <= block.timestamp || workEnd <= workStart) revert InvalidSchedule();
         if (workCategoryCode == 0 || workCategoryCode > MAX_WORK_CATEGORY_CODE) {
@@ -250,7 +268,7 @@ contract JobEscrow is ReentrancyGuard {
 
         jobId = nextJobId++;
         _jobs[jobId] = Job({
-            employer: msg.sender,
+            employer: employer,
             workStart: workStart,
             status: Status.FUNDED,
             completionType: CompletionType.NONE,
@@ -268,11 +286,13 @@ contract JobEscrow is ReentrancyGuard {
         });
 
         uint256 balanceBefore = token.balanceOf(address(this));
-        token.safeTransferFrom(msg.sender, address(this), wage);
+        // Funds are pulled from the identified employer (the request signer when relayed), never
+        // from the relayer or the forwarder.
+        token.safeTransferFrom(employer, address(this), wage);
         uint256 received = token.balanceOf(address(this)) - balanceBefore;
         if (received != wage) revert DepositMismatch(wage, received);
 
-        emit JobCreated(jobId, msg.sender, workCategoryCode, wage, workStart, workEnd, termsHash);
+        emit JobCreated(jobId, employer, workCategoryCode, wage, workStart, workEnd, termsHash);
     }
 
     // ---------------------------------------------------------------------
@@ -283,8 +303,9 @@ contract JobEscrow is ReentrancyGuard {
 
     function hireWorker(uint256 jobId, address worker) external {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
-        if (!isEmployer[msg.sender]) revert NotEmployer(msg.sender);
+        address sender = _msgSender();
+        if (sender != job.employer) revert NotJobEmployer(jobId);
+        if (!isEmployer[sender]) revert NotEmployer(sender);
         _requireStatus(jobId, job, Status.FUNDED);
         _requireBeforeStart(jobId, job);
         if (worker == address(0) || worker == job.employer) revert InvalidWorker();
@@ -299,7 +320,7 @@ contract JobEscrow is ReentrancyGuard {
     /// @notice Employer withdraws offer `nonce`.
     function withdrawOffer(uint256 jobId, uint32 nonce) external {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        if (_msgSender() != job.employer) revert NotJobEmployer(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
         _requireBeforeStart(jobId, job);
         _requireOfferNonce(jobId, job, nonce);
@@ -314,13 +335,14 @@ contract JobEscrow is ReentrancyGuard {
     function rejectOffer(uint256 jobId, uint32 nonce) external {
         Job storage job = _existingJob(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
-        if (msg.sender != job.worker) revert NotOfferedWorker(jobId);
+        address sender = _msgSender();
+        if (sender != job.worker) revert NotOfferedWorker(jobId);
         _requireBeforeStart(jobId, job);
         _requireOfferNonce(jobId, job, nonce);
 
         job.worker = address(0);
         job.status = Status.FUNDED;
-        emit OfferRejected(jobId, job.employer, msg.sender, nonce);
+        emit OfferRejected(jobId, job.employer, sender, nonce);
     }
 
     /// @notice Offered worker accepts offer `nonce` under the work terms identified by `termsHash`,
@@ -330,14 +352,15 @@ contract JobEscrow is ReentrancyGuard {
     function acceptHire(uint256 jobId, uint32 nonce, bytes32 termsHash) external {
         Job storage job = _existingJob(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
-        if (msg.sender != job.worker) revert NotOfferedWorker(jobId);
+        address sender = _msgSender();
+        if (sender != job.worker) revert NotOfferedWorker(jobId);
         _requireBeforeStart(jobId, job);
         _requireOfferNonce(jobId, job, nonce);
         if (termsHash != job.termsHash) revert TermsHashMismatch(jobId, job.termsHash, termsHash);
         if (!isEmployer[job.employer]) revert NotEmployer(job.employer);
 
         job.status = Status.HIRED;
-        emit WorkerHired(jobId, job.employer, msg.sender, nonce, termsHash);
+        emit WorkerHired(jobId, job.employer, sender, nonce, termsHash);
     }
 
     // ---------------------------------------------------------------------
@@ -346,7 +369,7 @@ contract JobEscrow is ReentrancyGuard {
 
     function cancelJob(uint256 jobId) external nonReentrant {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        if (_msgSender() != job.employer) revert NotJobEmployer(jobId);
         _requirePreHire(jobId, job);
         _requireBeforeStart(jobId, job);
 
@@ -355,7 +378,7 @@ contract JobEscrow is ReentrancyGuard {
 
     function expireJob(uint256 jobId) external nonReentrant {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        if (_msgSender() != job.employer) revert NotJobEmployer(jobId);
         _requirePreHire(jobId, job);
         if (block.timestamp < job.workStart) revert WorkNotStarted(jobId);
 
@@ -377,8 +400,9 @@ contract JobEscrow is ReentrancyGuard {
 
         uint64 nonce = job.cancelNonce + 1;
         job.cancelNonce = nonce;
-        job.cancelRequester = msg.sender;
-        emit CancellationRequested(jobId, msg.sender, nonce);
+        address requester = _msgSender();
+        job.cancelRequester = requester;
+        emit CancellationRequested(jobId, requester, nonce);
     }
 
     /// @notice The counterparty agrees to request `nonce`: the job is cancelled and the full wage is refunded to the employer.
@@ -397,7 +421,7 @@ contract JobEscrow is ReentrancyGuard {
 
         address requester = job.cancelRequester;
         job.cancelRequester = address(0);
-        emit CancellationRejected(jobId, requester, msg.sender, nonce);
+        emit CancellationRejected(jobId, requester, _msgSender(), nonce);
     }
 
     // ---------------------------------------------------------------------
@@ -407,7 +431,7 @@ contract JobEscrow is ReentrancyGuard {
     /// @notice Employer approves completion within [workEnd, deadline); the full wage goes to the worker.
     function approveCompletion(uint256 jobId) external nonReentrant {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        if (_msgSender() != job.employer) revert NotJobEmployer(jobId);
         _requireStatus(jobId, job, Status.HIRED);
         if (block.timestamp < job.workEnd) revert WorkNotEnded(jobId);
         if (block.timestamp >= _deadline(job)) revert DeadlinePassed(jobId);
@@ -418,7 +442,7 @@ contract JobEscrow is ReentrancyGuard {
     /// @notice Worker claims the full wage once the deadline passes without approval or dispute.
     function claimPayment(uint256 jobId) external nonReentrant {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.worker) revert NotJobWorker(jobId);
+        if (_msgSender() != job.worker) revert NotJobWorker(jobId);
         _requireStatus(jobId, job, Status.HIRED);
         if (block.timestamp < _deadline(job)) revert DeadlineNotReached(jobId);
 
@@ -434,7 +458,7 @@ contract JobEscrow is ReentrancyGuard {
     /// @dev No reason or evidence is stored on-chain.
     function raiseDispute(uint256 jobId) external {
         Job storage job = _existingJob(jobId);
-        if (msg.sender != job.employer) revert NotJobEmployer(jobId);
+        if (_msgSender() != job.employer) revert NotJobEmployer(jobId);
         _requireStatus(jobId, job, Status.HIRED);
         if (block.timestamp < job.workStart) revert WorkNotStarted(jobId);
         if (block.timestamp >= _deadline(job)) revert DeadlinePassed(jobId);
@@ -455,9 +479,10 @@ contract JobEscrow is ReentrancyGuard {
 
         uint64 nonce = job.settlementNonce + 1;
         job.settlementNonce = nonce;
-        job.proposer = msg.sender;
+        address proposer = _msgSender();
+        job.proposer = proposer;
         job.proposedOutcome = outcome;
-        emit SettlementProposed(jobId, msg.sender, nonce, outcome);
+        emit SettlementProposed(jobId, proposer, nonce, outcome);
     }
 
     /// @notice The proposer's counterparty agrees to proposal `nonce`; the settlement executes in this transaction.
@@ -481,7 +506,7 @@ contract JobEscrow is ReentrancyGuard {
 
         address proposer = job.proposer;
         _clearSettlement(job);
-        emit SettlementRejected(jobId, proposer, msg.sender, nonce);
+        emit SettlementRejected(jobId, proposer, _msgSender(), nonce);
     }
 
     /// @notice The proposer withdraws its pending proposal `nonce`. The job stays DISPUTED.
@@ -489,11 +514,12 @@ contract JobEscrow is ReentrancyGuard {
         Job storage job = _existingJob(jobId);
         _requireStatus(jobId, job, Status.DISPUTED);
         if (job.proposedOutcome == SettlementOutcome.NONE) revert NoPendingSettlement(jobId);
-        if (msg.sender != job.proposer) revert NotSettlementProposer(jobId);
+        address sender = _msgSender();
+        if (sender != job.proposer) revert NotSettlementProposer(jobId);
         if (nonce != job.settlementNonce) revert SettlementNonceMismatch(jobId, job.settlementNonce, nonce);
 
         _clearSettlement(job);
-        emit SettlementWithdrawn(jobId, msg.sender, nonce);
+        emit SettlementWithdrawn(jobId, sender, nonce);
     }
 
     // ---------------------------------------------------------------------
@@ -555,7 +581,8 @@ contract JobEscrow is ReentrancyGuard {
     }
 
     function _requireParty(uint256 jobId, Job storage job) private view {
-        if (msg.sender != job.employer && msg.sender != job.worker) revert NotJobParty(jobId);
+        address sender = _msgSender();
+        if (sender != job.employer && sender != job.worker) revert NotJobParty(jobId);
     }
 
     /// @dev While OFFERED, offerNonce is the version of the current offer.
@@ -571,7 +598,7 @@ contract JobEscrow is ReentrancyGuard {
         _requireBeforeStart(jobId, job);
         address requester = job.cancelRequester;
         if (requester == address(0)) revert NoPendingCancellation(jobId);
-        if (msg.sender == requester) revert NotCancellationCounterparty(jobId);
+        if (_msgSender() == requester) revert NotCancellationCounterparty(jobId);
         if (nonce != job.cancelNonce) revert CancellationNonceMismatch(jobId, job.cancelNonce, nonce);
     }
 
@@ -581,7 +608,7 @@ contract JobEscrow is ReentrancyGuard {
         _requireParty(jobId, job);
         _requireStatus(jobId, job, Status.DISPUTED);
         if (job.proposedOutcome == SettlementOutcome.NONE) revert NoPendingSettlement(jobId);
-        if (msg.sender == job.proposer) revert NotSettlementCounterparty(jobId);
+        if (_msgSender() == job.proposer) revert NotSettlementCounterparty(jobId);
         if (nonce != job.settlementNonce) revert SettlementNonceMismatch(jobId, job.settlementNonce, nonce);
     }
 
@@ -602,7 +629,7 @@ contract JobEscrow is ReentrancyGuard {
 
     /// @dev Single exit point for funds. Effects before interaction: the final state is written
     ///      and JobFinalized emitted before tokens move. `recipient` is always the job's employer or worker.
-    ///      The actor is the direct caller of the finalizing function (to become _msgSender() with ERC-2771).
+    ///      The actor is _msgSender(): the request signer when relayed, the direct caller otherwise.
     function _finalize(
         uint256 jobId,
         Job storage job,
@@ -616,7 +643,7 @@ contract JobEscrow is ReentrancyGuard {
         _clearSettlement(job); // nonces are kept as history
 
         uint256 amount = job.wage;
-        emit JobFinalized(jobId, job.employer, job.worker, finalStatus, completionType, recipient, amount, msg.sender);
+        emit JobFinalized(jobId, job.employer, job.worker, finalStatus, completionType, recipient, amount, _msgSender());
         token.safeTransfer(recipient, amount);
     }
 }

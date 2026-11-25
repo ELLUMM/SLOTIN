@@ -3,6 +3,27 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Contract, Interface, ZeroAddress, type InterfaceAbi, type Provider } from "ethers";
 
+/** EIP-712 domain name of the SlotIn forwarder (OpenZeppelin ERC2771Forwarder; domain version is "1"). */
+export const FORWARDER_NAME = "SlotInForwarder";
+
+/** Contracts in a deployment record, in deployment order. */
+export const CONTRACT_NAMES = ["Forwarder", "MockToken", "JobEscrow"] as const;
+export type ContractName = (typeof CONTRACT_NAMES)[number];
+
+/**
+ * Events present in an ABI that the contract never emits, so their topic is not in the bytecode:
+ * EIP712DomainChanged() is declared by the ERC-5267 interface; OpenZeppelin EIP712 (used by the
+ * forwarder) has an immutable domain and never emits it. Excluded from the ABI-vs-bytecode check only.
+ */
+const DECLARED_NEVER_EMITTED = new Set(["EIP712DomainChanged()"]);
+
+/** Hardhat artifact of each contract (the forwarder is OpenZeppelin's, built from node_modules unmodified). */
+export const ARTIFACT_NAMES: Record<ContractName, string> = {
+  Forwarder: "ERC2771Forwarder",
+  MockToken: "MockToken",
+  JobEscrow: "JobEscrow",
+};
+
 /** Networks this project deploys to, with the chain id each must report. Sepolia is added at stage 16. */
 export const EXPECTED_CHAIN_IDS: Record<string, bigint> = {
   localhost: 31337n,
@@ -18,8 +39,10 @@ export interface DeployedContract {
 
 /**
  * Deployment record shared with the backend and frontend.
- * `deployBlock`/`deployBlockHash` identify this exact deployment: after a local chain restart the
+ * `deployBlock`/`deployBlockHash` (the forwarder's deploy block, the first of the deployment) identify
+ * this exact deployment and are the start block for event scans: after a local chain restart the
  * addresses can be identical, but the block hash differs, so a stale record is detected.
+ * `forwarderDomain` is the EIP-712 domain users sign for (plus the chain id and forwarder address).
  */
 export interface DeploymentRecord {
   network: string;
@@ -30,10 +53,8 @@ export interface DeploymentRecord {
   disputeWindowSeconds: number;
   deployBlock: number;
   deployBlockHash: string;
-  contracts: {
-    MockToken: DeployedContract;
-    JobEscrow: DeployedContract;
-  };
+  forwarderDomain: { name: string; version: string };
+  contracts: Record<ContractName, DeployedContract>;
 }
 
 const deploymentsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "deployments");
@@ -87,6 +108,12 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
   const results: CheckResult[] = [];
   const check = (name: string, ok: boolean, detail: string) => results.push({ name, ok, detail });
 
+  // A record written by an older deployment script lacks fields (e.g. the forwarder): reject it as stale.
+  const missing = CONTRACT_NAMES.filter((n) => record.contracts?.[n]?.address === undefined);
+  if (record.forwarderDomain === undefined) missing.push("forwarderDomain" as never);
+  check("record format", missing.length === 0, missing.length === 0 ? "current" : `missing ${missing.join(", ")} (older record)`);
+  if (missing.length > 0) return results;
+
   const { chainId } = await provider.getNetwork();
   check("chainId", chainId === BigInt(record.chainId), `record ${record.chainId}, chain ${chainId}`);
 
@@ -97,7 +124,7 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
     block === null ? `block ${record.deployBlock} not found (chain reset?)` : `record ${record.deployBlockHash}, chain ${block.hash}`,
   );
 
-  for (const name of ["MockToken", "JobEscrow"] as const) {
+  for (const name of CONTRACT_NAMES) {
     const c = record.contracts[name];
     const code = await provider.getCode(c.address);
     check(`${name} code`, code !== "0x", `${c.address} ${code === "0x" ? "has no code" : `${(code.length - 2) / 2} bytes`}`);
@@ -113,7 +140,7 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
   // another build (e.g. acceptHire(uint256) vs acceptHire(uint256,uint32)) names functions or
   // events the deployed code does not contain. Custom error selectors are not checked: the
   // optimizer does not always keep them as literals.
-  for (const name of ["MockToken", "JobEscrow"] as const) {
+  for (const name of CONTRACT_NAMES) {
     const c = record.contracts[name];
     const code = (await provider.getCode(c.address)).toLowerCase();
     const missing: string[] = [];
@@ -123,7 +150,7 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
     };
     iface.forEachFunction((f) => expect(f.selector, f.format()));
     iface.forEachEvent((e) => {
-      if (!e.anonymous) expect(e.topicHash, e.format());
+      if (!e.anonymous && !DECLARED_NEVER_EMITTED.has(e.format())) expect(e.topicHash, e.format());
     });
     check(
       `${name} recorded ABI matches deployed code`,
@@ -139,6 +166,22 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
   try {
     const escrow = new Contract(record.contracts.JobEscrow.address, record.contracts.JobEscrow.abi, provider);
     const token = new Contract(record.contracts.MockToken.address, record.contracts.MockToken.abi, provider);
+    const forwarder = new Contract(record.contracts.Forwarder.address, record.contracts.Forwarder.abi, provider);
+    const forwarderAddress = record.contracts.Forwarder.address;
+
+    // ERC-2771 wiring: both contracts trust exactly the recorded forwarder (immutable, no setter)
+    const escrowForwarder: string = await escrow.trustedForwarder();
+    check("JobEscrow.trustedForwarder == Forwarder", escrowForwarder === forwarderAddress, escrowForwarder);
+    const tokenForwarder: string = await token.trustedForwarder();
+    check("MockToken.trustedForwarder == Forwarder", tokenForwarder === forwarderAddress, tokenForwarder);
+    // EIP-712 domain users sign for (ERC-5267)
+    const d = await forwarder.eip712Domain();
+    const domainOk =
+      d.name === record.forwarderDomain.name &&
+      d.version === record.forwarderDomain.version &&
+      d.chainId === chainId &&
+      d.verifyingContract === forwarderAddress;
+    check("Forwarder EIP-712 domain", domainOk, `${d.name} v${d.version}, chainId ${d.chainId}, ${d.verifyingContract}`);
 
     const linked: string = await escrow.token();
     check("JobEscrow.token == MockToken", linked === record.contracts.MockToken.address, linked);
@@ -155,7 +198,7 @@ export async function verifyDeployment(provider: Provider, record: DeploymentRec
     const decimals: bigint = await token.decimals();
     check("MockToken.decimals == 18", decimals === 18n, `${decimals}`);
   } catch (e) {
-    check("JobEscrow / MockToken state readable with recorded ABI", false, (e as Error).message.split("\n")[0]);
+    check("contract state readable with recorded ABI", false, (e as Error).message.split("\n")[0]);
   }
 
   return results;

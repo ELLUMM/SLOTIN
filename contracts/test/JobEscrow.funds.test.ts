@@ -256,9 +256,9 @@ describe("JobEscrow: fund conservation, isolation and reentrancy", function () {
     const reentrancySelector = ethers.id("ReentrancyGuardReentrantCall()").slice(0, 10);
 
     async function hostileFixture() {
-      const { admin, employer, worker } = await deployEscrowFixture();
+      const { admin, employer, worker, forwarderAddress } = await deployEscrowFixture();
       const hostile = await ethers.deployContract("HostileToken");
-      const escrow = await ethers.deployContract("JobEscrow", [await hostile.getAddress()]);
+      const escrow = await ethers.deployContract("JobEscrow", [await hostile.getAddress(), forwarderAddress]);
       const escrowAddress = await escrow.getAddress();
       const attacker = await ethers.deployContract("ReentrancyAttacker", [escrowAddress, await hostile.getAddress()]);
       const attackerAddress = await attacker.getAddress();
