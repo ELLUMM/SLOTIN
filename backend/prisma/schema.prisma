@@ -1,0 +1,240 @@
+// SlotIn backend schema (stage 7). One SQLite file per network (local.db / sepolia.db / test.db).
+//
+// Not stored here (read from the chain on request, DECISIONS.md §9-8): job status, wage payments,
+// disputes and settlements, SlotIn career counts and aggregates, two-way transaction history,
+// termsHash and workCategoryCode of a created job, or any cache of on-chain data.
+// Policies not decided yet are left for their stages (e.g. how external career months are counted,
+// which business details are collected): no columns are added for them here.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum Role {
+  WORKER
+  EMPLOYER
+  ADMIN
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum QualificationCombine {
+  AND
+  OR
+}
+
+/// Operational state of a relayed request (stage 12 may refine the transitions).
+enum RelayStatus {
+  RECEIVED
+  SUBMITTED
+  SUCCEEDED
+  FAILED
+  REJECTED
+  UNKNOWN
+}
+
+model User {
+  id             Int       @id @default(autoincrement())
+  email          String    @unique
+  passwordHash   String
+  role           Role
+  /// EIP-55 checksum address; one wallet per account, set once (no change / unlink in the MVP)
+  walletAddress  String?   @unique
+  walletLinkedAt DateTime?
+  createdAt      DateTime  @default(now())
+
+  walletNonces           WalletNonce[]
+  employerVerifications  EmployerVerification[] @relation("VerificationApplicant")
+  reviewedVerifications  EmployerVerification[] @relation("VerificationReviewer")
+  workplaces             Workplace[]            @relation("WorkplaceOwner")
+  reviewedWorkplaces     Workplace[]            @relation("WorkplaceReviewer")
+  externalCareers        ExternalCareer[]       @relation("CareerWorker")
+  reviewedCareers        ExternalCareer[]       @relation("CareerReviewer")
+  applications           Application[]
+  relayRequests          RelayRequest[]
+}
+
+/// One-time nonce for wallet linking (SIWE principles, 5-minute validity; stage 8).
+model WalletNonce {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  nonce     String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Business registration review. Which business details are collected is decided in stage 9.
+model EmployerVerification {
+  id           Int          @id @default(autoincrement())
+  userId       Int
+  /// path inside the private storage directory (never served publicly)
+  documentPath String
+  status       ReviewStatus @default(PENDING)
+  reviewedById Int?
+  reviewedAt   DateTime?
+  rejectReason String?
+  createdAt    DateTime     @default(now())
+
+  user       User  @relation("VerificationApplicant", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("VerificationReviewer", fields: [reviewedById], references: [id])
+
+  @@index([userId])
+  @@index([status])
+}
+
+/// Workplace; its industry is reviewed by an admin and maps 1:1 to a work category code
+/// (1 cafe, 2 restaurant, 3 convenience store, 4 general retail, 5 other; validated by the API).
+model Workplace {
+  id                   Int          @id @default(autoincrement())
+  ownerId              Int
+  name                 String
+  address              String
+  workCategoryCode     Int
+  industryStatus       ReviewStatus @default(PENDING)
+  industryReviewedById Int?
+  industryReviewedAt   DateTime?
+  createdAt            DateTime     @default(now())
+
+  owner              User         @relation("WorkplaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  industryReviewedBy User?        @relation("WorkplaceReviewer", fields: [industryReviewedById], references: [id])
+  postings           JobPosting[]
+
+  @@index([ownerId])
+}
+
+/// External (off-SlotIn) career, reviewed by an admin, in the same work category codes as jobs.
+/// How months are counted (beyond excluding overlaps in the same category) is decided in stage 9.
+model ExternalCareer {
+  id               Int          @id @default(autoincrement())
+  workerId         Int
+  workplaceName    String
+  workCategoryCode Int
+  startDate        DateTime
+  endDate          DateTime
+  status           ReviewStatus @default(PENDING)
+  reviewedById     Int?
+  verifiedAt       DateTime?
+  rejectReason     String?
+  createdAt        DateTime     @default(now())
+
+  worker     User             @relation("CareerWorker", fields: [workerId], references: [id], onDelete: Cascade)
+  reviewedBy User?            @relation("CareerReviewer", fields: [reviewedById], references: [id])
+  documents  CareerDocument[]
+
+  @@index([workerId])
+  @@index([status])
+}
+
+model CareerDocument {
+  id          Int      @id @default(autoincrement())
+  careerId    Int
+  /// path inside the private storage directory (never served publicly)
+  storagePath String
+  mimeType    String
+  createdAt   DateTime @default(now())
+
+  career ExternalCareer @relation(fields: [careerId], references: [id], onDelete: Cascade)
+
+  @@index([careerId])
+}
+
+/// Job posting: the off-chain original of the work terms and its link to the on-chain job.
+/// termsJson is the RFC 8785 canonical text actually hashed (shared/terms); the snapshot columns
+/// keep the terms and workplace details as they were when the posting was created. The on-chain
+/// termsHash and workCategoryCode are the reference values and are read from the chain.
+model JobPosting {
+  id                 Int                  @id @default(autoincrement())
+  workplaceId        Int
+  /// draft on-chain values: wage in the token's smallest unit (decimal string), UTC Unix seconds
+  wage               String
+  workStart          BigInt
+  workEnd            BigInt
+  termsJson          String
+  termsSalt          String
+  termsSchemaVersion String
+  // snapshot (as at creation)
+  title              String
+  workplaceName      String
+  workLocation       String
+  /// null = not entered (unspecified); 0 = no break
+  breakMinutes       Int?
+  duties             String?
+  externalMonthsMin  Int
+  slotinCountMin     Int
+  qualificationCombine QualificationCombine
+  recentWorkWithinDays Int?
+  /// link to the on-chain job (set once at activation); each job id and creating tx is used by one posting only
+  chainJobId         String?              @unique
+  createTxHash       String?              @unique
+  activatedAt        DateTime?
+  createdAt          DateTime             @default(now())
+
+  workplace    Workplace     @relation(fields: [workplaceId], references: [id], onDelete: Restrict)
+  applications Application[]
+
+  @@index([workplaceId])
+}
+
+model Application {
+  id        Int      @id @default(autoincrement())
+  postingId Int
+  workerId  Int
+  createdAt DateTime @default(now())
+
+  posting JobPosting @relation(fields: [postingId], references: [id], onDelete: Cascade)
+  worker  User       @relation(fields: [workerId], references: [id], onDelete: Cascade)
+
+  @@unique([postingId, workerId])
+  @@index([workerId])
+}
+
+/// Operational record of a relayed (gas-sponsored) request. NOT evidence of any job state, career or
+/// settlement: those always come from the chain. One row per EIP-712 request digest (domain and
+/// forwarder nonce included): registering the same digest again is a duplicate and is refused by the
+/// unique key; an explicit retry of the same signed request updates this row (attemptCount).
+model RelayRequest {
+  id             Int         @id @default(autoincrement())
+  userId         Int
+  requestDigest  String      @unique
+  signer         String
+  target         String
+  forwarderNonce String
+  deadline       BigInt
+  status         RelayStatus @default(RECEIVED)
+  attemptCount   Int         @default(0)
+  txHash         String?
+  gasUsed        String?
+  gasCostWei     String?
+  failureReason  String?
+  requestedAt    DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, requestedAt])
+  @@index([status])
+}
+
+/// Binds this database to exactly one deployment (single row, id = 1). Set once on a new, empty
+/// database; never overwritten. Startup refuses to run when the deployment record differs.
+model DeploymentBinding {
+  id              Int      @id @default(1)
+  chainId         Int
+  escrowAddress   String
+  deployBlockHash String
+  boundAt         DateTime @default(now())
+}

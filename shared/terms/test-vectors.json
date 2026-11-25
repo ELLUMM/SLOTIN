@@ -1,0 +1,279 @@
+{
+  "schemaVersion": "1",
+  "reference": "Computed independently of the TypeScript module: Python json.dumps(sort_keys=True, ensure_ascii=False, separators) + unicodedata NFC + OpenSSL KECCAK-256",
+  "vectors": [
+    {
+      "name": "base",
+      "description": "all fields including optional breakMinutes, duties and recentWorkWithinDays",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "breakMinutes": "30",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR",
+          "recentWorkWithinDays": "90"
+        },
+        "duties": "음료 제조\n매장 정리",
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0xd149e64dfa81da56e56cfd0f221b6945f360d2cc0b1b5694e17c1ee349b05904"
+    },
+    {
+      "name": "key-order",
+      "description": "same data with keys (top level and nested) in reverse order",
+      "input": {
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988",
+        "duties": "음료 제조\n매장 정리",
+        "qualification": {
+          "recentWorkWithinDays": "90",
+          "combine": "OR",
+          "slotinCountMin": "2",
+          "externalMonthsMin": "3"
+        },
+        "breakMinutes": "30",
+        "title": "주말 오전 바리스타",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workCategoryCode": "1",
+        "workEnd": "1796028800",
+        "workStart": "1796000000",
+        "wage": "50000000000000000000",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "chainId": "31337"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0xd149e64dfa81da56e56cfd0f221b6945f360d2cc0b1b5694e17c1ee349b05904",
+      "sameHashAs": "base"
+    },
+    {
+      "name": "hangul-nfd",
+      "description": "Hangul text given in decomposed (NFD) form; NFC applied before hashing",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "breakMinutes": "30",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR",
+          "recentWorkWithinDays": "90"
+        },
+        "duties": "음료 제조\n매장 정리",
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0xd149e64dfa81da56e56cfd0f221b6945f360d2cc0b1b5694e17c1ee349b05904",
+      "sameHashAs": "base"
+    },
+    {
+      "name": "input-forms",
+      "description": "JSON numbers, uppercase hex, CRLF line breaks and surrounding spaces normalize to the base document",
+      "input": {
+        "chainId": 31337,
+        "escrow": "0x9FE46736679D2D9A65F0992F2272DE9F3C7FA6E0",
+        "employer": "0x70997970C51812DC3A010C7D01B50E0D17DC79C8",
+        "wage": "50000000000000000000",
+        "workStart": 1796000000,
+        "workEnd": 1796028800,
+        "workCategoryCode": 1,
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "  주말 오전 바리스타\r\n",
+        "breakMinutes": 30,
+        "qualification": {
+          "externalMonthsMin": 3,
+          "slotinCountMin": 2,
+          "combine": "OR",
+          "recentWorkWithinDays": 90
+        },
+        "duties": "음료 제조\r\n매장 정리",
+        "salt": "0x1F2E3D4C5B6A79881F2E3D4C5B6A79881F2E3D4C5B6A79881F2E3D4C5B6A7988"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0xd149e64dfa81da56e56cfd0f221b6945f360d2cc0b1b5694e17c1ee349b05904",
+      "sameHashAs": "base"
+    },
+    {
+      "name": "optional-omitted",
+      "description": "optional breakMinutes, duties and recentWorkWithinDays not entered: keys absent",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR"
+        },
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+      },
+      "canonical": "{\"chainId\":\"31337\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0xd51d09845271f7e001eb3bf5fc3dfcecf653d7d83e2b7b65ab4668b570f24d6c",
+      "differentHashFrom": "base"
+    },
+    {
+      "name": "break-zero",
+      "description": "breakMinutes 0 (no break) differs from breakMinutes not entered",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR"
+        },
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988",
+        "breakMinutes": "0"
+      },
+      "canonical": "{\"breakMinutes\":\"0\",\"chainId\":\"31337\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0x2c196784838a3ca8dcd9f24f0ec0b1c40c9a44f8df6daf81d49bb35ee013a5ba",
+      "differentHashFrom": "optional-omitted"
+    },
+    {
+      "name": "escapes",
+      "description": "JSON escaping of quotes, backslash, tab, newline, U+0001; emoji (surrogate pair), U+2028 and HTML characters unescaped",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "Café ☕ 카페",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "quote \" backslash \\ tab \t newline \n control \u0001 emoji 😀 <>&' line-sep   end",
+        "breakMinutes": "30",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR",
+          "recentWorkWithinDays": "90"
+        },
+        "duties": "  first line\r\nsecond line\rthird  ",
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"first line\\nsecond line\\nthird\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"quote \\\" backslash \\\\ tab \\t newline \\n control \\u0001 emoji 😀 <>&' line-sep   end\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"Café ☕ 카페\"}",
+      "termsHash": "0xb41d9f06fead2fc91e13c05ca2017226741905ca43bfdc82f2cb5701740e6944",
+      "differentHashFrom": "base"
+    },
+    {
+      "name": "nested-and",
+      "description": "restaurant category, AND combination, nested object without the optional key",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "2",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "breakMinutes": "30",
+        "qualification": {
+          "externalMonthsMin": "0",
+          "slotinCountMin": "1",
+          "combine": "AND"
+        },
+        "duties": "음료 제조\n매장 정리",
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"AND\",\"externalMonthsMin\":\"0\",\"slotinCountMin\":\"1\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"2\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0xcd469454a65172b956dbc0556eeef91810ed6b3f37b5cde1e40b8410c588d2bb",
+      "differentHashFrom": "base"
+    },
+    {
+      "name": "wage-changed",
+      "description": "one term changed (wage)",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "60000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "breakMinutes": "30",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR",
+          "recentWorkWithinDays": "90"
+        },
+        "duties": "음료 제조\n매장 정리",
+        "salt": "0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"60000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0x3e9db5f1aea7ca4e1d28722f6a452bff12510bfad8245e21c35fa1785fbf1229",
+      "differentHashFrom": "base"
+    },
+    {
+      "name": "salt-changed",
+      "description": "same terms, different salt",
+      "input": {
+        "chainId": "31337",
+        "escrow": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+        "employer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "wage": "50000000000000000000",
+        "workStart": "1796000000",
+        "workEnd": "1796028800",
+        "workCategoryCode": "1",
+        "workplaceName": "슬롯인 카페 강남점",
+        "workLocation": "서울특별시 강남구 테헤란로 1",
+        "title": "주말 오전 바리스타",
+        "breakMinutes": "30",
+        "qualification": {
+          "externalMonthsMin": "3",
+          "slotinCountMin": "2",
+          "combine": "OR",
+          "recentWorkWithinDays": "90"
+        },
+        "duties": "음료 제조\n매장 정리",
+        "salt": "0x0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "canonical": "{\"breakMinutes\":\"30\",\"chainId\":\"31337\",\"duties\":\"음료 제조\\n매장 정리\",\"employer\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"escrow\":\"0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0\",\"qualification\":{\"combine\":\"OR\",\"externalMonthsMin\":\"3\",\"recentWorkWithinDays\":\"90\",\"slotinCountMin\":\"2\"},\"salt\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"schemaVersion\":\"1\",\"title\":\"주말 오전 바리스타\",\"wage\":\"50000000000000000000\",\"workCategoryCode\":\"1\",\"workEnd\":\"1796028800\",\"workLocation\":\"서울특별시 강남구 테헤란로 1\",\"workStart\":\"1796000000\",\"workplaceName\":\"슬롯인 카페 강남점\"}",
+      "termsHash": "0x340255dd39cfdf842aaf9ccaba0dbd9fbb2d0e3b610ac2febebcb0daa8e20b21",
+      "differentHashFrom": "base"
+    }
+  ]
+}

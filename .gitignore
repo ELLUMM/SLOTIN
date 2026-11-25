@@ -21,6 +21,9 @@ contracts/coverage.json
 # Private evidence files (career / business documents)
 backend/storage/
 
+# Generated Prisma client
+backend/src/generated/
+
 # Build outputs
 dist/
 
@@ -36,3 +39,4 @@ SLOTIN_HANDOFF.md
 # Local deployment record (changes on every local node restart)
 contracts/deployments/localhost.json
 contracts/deployments/*.tmp-*
+contracts/deployments/archive/

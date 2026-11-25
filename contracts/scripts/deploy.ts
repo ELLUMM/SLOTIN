@@ -13,6 +13,7 @@ import {
   assertExpectedChain,
   type ContractName,
   FORWARDER_NAME,
+  RECORD_VERSION,
   type DeployedContract,
   type DeploymentRecord,
   printResults,
@@ -37,12 +38,15 @@ async function deploy(name: ContractName, args: unknown[]): Promise<DeployedCont
   const receipt = await tx.wait();
   if (receipt === null || receipt.status !== 1) throw new Error(`${name}: deployment transaction failed`);
   const artifact = await hre.artifacts.readArtifact(ARTIFACT_NAMES[name]);
+  const address = await contract.getAddress();
   const deployed: DeployedContract = {
-    address: await contract.getAddress(),
+    address,
     deployTxHash: receipt.hash,
     blockNumber: receipt.blockNumber,
     blockHash: receipt.blockHash,
-    abi: artifact.abi,
+    // Fingerprint of the code as deployed; the backend re-checks it at every start.
+    runtimeCodeHash: ethers.keccak256(await ethers.provider.getCode(address)),
+    abi: [...artifact.abi],
   };
   console.log(`  ${name} ${deployed.address} (block ${deployed.blockNumber}, tx ${deployed.deployTxHash})`);
   return deployed;
@@ -55,6 +59,7 @@ const jobEscrow = await deploy("JobEscrow", [mockToken.address, forwarder.addres
 const escrow = await ethers.getContractAt("JobEscrow", jobEscrow.address);
 const domain = await (await ethers.getContractAt("ERC2771Forwarder", forwarder.address)).eip712Domain();
 const record: DeploymentRecord = {
+  recordVersion: RECORD_VERSION,
   network: networkName,
   chainId: Number(chainId),
   deployedAt: new Date().toISOString(),
@@ -69,7 +74,7 @@ const record: DeploymentRecord = {
 };
 
 console.log("Verifying deployment against the chain:");
-const ok = printResults(await verifyDeployment(ethers.provider, record));
+const ok = printResults(await verifyDeployment(ethers.provider, record, "deployment"));
 if (!ok || record.admin !== deployer.address) {
   throw new Error("Deployment verification failed; deployment record NOT written");
 }

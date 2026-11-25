@@ -1,0 +1,7 @@
+{
+  "name": "slotin-shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Source-only modules shared by contracts scripts, backend and frontend. No dependencies: callers pass in the ethers functions they use."
+}
