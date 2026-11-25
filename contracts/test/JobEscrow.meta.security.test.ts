@@ -371,4 +371,73 @@ describe("JobEscrow: relayed call security (ERC-2771)", function () {
       expect(await f.forwarder.nonces(worker.address)).to.equal(0n);
     });
   });
+  describe("executeBatch (not used by SlotIn, but callable by anyone on the standard forwarder)", function () {
+    it("an inner failure does not revert the batch: the nonce is consumed and success=false is emitted", async function () {
+      const f = await networkHelpers.loadFixture(metaFixture);
+      const { emp, wk, admin } = f;
+      const { jobId } = await relayedCreateJob(f, emp);
+      await relay(f, emp, f.escrow, "hireWorker", [jobId, wk.address]);
+      await f.escrow.connect(admin).revokeEmployer(emp.address); // acceptance now fails inside
+
+      for (const refundReceiver of [ethers.ZeroAddress, f.relayer.address]) {
+        const snapshot = await networkHelpers.takeSnapshot();
+        const accept = await signCall(wk, f.forwarder, f.escrow, "acceptHire", [jobId, 1n, TERMS_HASH]);
+        // via execute: reverts, nonce kept
+        await expect(f.forwarder.connect(f.relayer).execute(accept)).to.be.revertedWithCustomError(f.forwarder, "FailedCall");
+        // via executeBatch (either mode): the transaction succeeds, the request is spent as failed
+        const tx = f.forwarder.connect(f.outsider).executeBatch([accept], refundReceiver);
+        await expect(tx).to.emit(f.forwarder, "ExecutedForwardRequest").withArgs(wk.address, 0n, false);
+        await expect(tx).to.not.emit(f.escrow, "WorkerHired");
+        expect(await f.forwarder.nonces(wk.address)).to.equal(1n); // consumed
+        expect((await f.escrow.getJob(jobId)).status).to.equal(Status.OFFERED);
+        // the signed request can no longer be used, even after the cause is fixed
+        await f.escrow.connect(admin).grantEmployer(emp.address);
+        await expect(f.forwarder.connect(f.relayer).execute(accept)).to.be.revertedWithCustomError(
+          f.forwarder,
+          "ERC2771ForwarderInvalidSigner",
+        );
+        await snapshot.restore();
+      }
+    });
+
+    it("a batch of several users' requests: each result and actor comes from that request's own events", async function () {
+      const f = await networkHelpers.loadFixture(metaFixture);
+      const { emp, wk, wk2 } = f;
+      const a = await relayedCreateJob(f, emp);
+      const b = await relayedCreateJob(f, emp);
+      const requests = [
+        await signCall(emp, f.forwarder, f.escrow, "hireWorker", [a.jobId, wk.address]), // succeeds
+        await signCall(wk2, f.forwarder, f.escrow, "acceptHire", [a.jobId, 1n, TERMS_HASH]), // not the offered worker: fails
+        await signCall(emp, f.forwarder, f.escrow, "cancelJob", [b.jobId], { nonce: (await f.forwarder.nonces(emp.address)) + 1n }), // succeeds
+      ];
+      const receipt = (await (await f.forwarder.connect(f.outsider).executeBatch(requests, f.outsider.address)).wait())!;
+
+      // group the escrow logs that precede each ExecutedForwardRequest (the forwarder emits it after the call)
+      const groups: { signer: string; success: boolean; escrowEvents: string[]; actors: string[] }[] = [];
+      let pending: { name: string; actor: string }[] = [];
+      for (const log of receipt.logs) {
+        if (log.address === f.escrowAddress) {
+          const e = f.escrow.interface.parseLog(log)!;
+          pending.push({ name: e.name, actor: e.name === "JobFinalized" ? e.args.actor : e.args.employer });
+        } else if (log.address === f.forwarderAddress) {
+          const e = f.forwarder.interface.parseLog(log)!;
+          groups.push({
+            signer: e.args.signer,
+            success: e.args.success,
+            escrowEvents: pending.map((p) => p.name),
+            actors: pending.map((p) => p.actor),
+          });
+          pending = [];
+        }
+      }
+      expect(groups).to.deep.equal([
+        { signer: emp.address, success: true, escrowEvents: ["WorkerOffered"], actors: [emp.address] },
+        { signer: wk2.address, success: false, escrowEvents: [], actors: [] },
+        { signer: emp.address, success: true, escrowEvents: ["JobFinalized"], actors: [emp.address] },
+      ]);
+      expect(receipt.from).to.equal(f.outsider.address); // a third party submitted the batch
+      expect((await f.escrow.getJob(a.jobId)).status).to.equal(Status.OFFERED);
+      expect((await f.escrow.getJob(b.jobId)).status).to.equal(Status.CANCELLED);
+    });
+  });
 });

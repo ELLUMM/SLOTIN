@@ -4,15 +4,19 @@
  *
  * Method: every action is measured twice from the same EVM snapshot, at the same block timestamp,
  * with the same arguments and the same user, once as a direct call and once as forwarder.execute
- * submitted by a relayer. Users' forwarder nonces are already non-zero ("warm") for the main table;
- * the cost of a user's first relayed request (nonce 0 -> 1) is measured separately.
+ * submitted by a relayer. Users' forwarder nonces are already non-zero ("warm") for the main table, and
+ * the conditions that change the cost (the user's forwarder nonce and token balance before the call) are
+ * printed with each row. A separate faucet matrix isolates the two storage effects:
+ *   - the user's token balance 0 -> non-zero (ERC-20 balance slot written for the first time)
+ *   - the user's forwarder nonce 0 -> 1 (forwarder nonce slot written for the first time)
+ * In every measurement totalSupply is already non-zero.
  * Deployment costs are reported separately from user actions.
  */
 import { network } from "hardhat";
 import { FORWARDER_NAME } from "./lib/deployment.js";
 
 const { ethers, networkHelpers } = await network.create();
-const [admin, employer, worker, relayer, , , , coldA, coldB] = await ethers.getSigners();
+const [admin, employer, worker, relayer, , , , mA, mB, mC, mD] = await ethers.getSigners();
 
 const TYPES = {
   ForwardRequest: [
@@ -70,10 +74,12 @@ async function latest() {
   return BigInt(await networkHelpers.time.latest());
 }
 
-const rows: { label: string; direct: bigint; relayed: bigint }[] = [];
+const rows: { label: string; direct: bigint; relayed: bigint; nonce: bigint; balance: bigint }[] = [];
 /** Measures `fn` direct and relayed from the same snapshot; `at` fixes the block timestamp of both. */
 async function measure(label: string, user: User, target: Target, fn: string, args: unknown[], at?: bigint) {
   const ts = at ?? (await latest()) + 10n;
+  const nonce = await forwarder.nonces(user.address);
+  const balance = await token.balanceOf(user.address);
   const snapshot = await networkHelpers.takeSnapshot();
   await networkHelpers.time.setNextBlockTimestamp(ts);
   const direct = (await directTx(user, target, fn, args)).gasUsed;
@@ -81,7 +87,7 @@ async function measure(label: string, user: User, target: Target, fn: string, ar
   await networkHelpers.time.setNextBlockTimestamp(ts);
   const relayed = (await relayedTx(user, target, fn, args, ts + 600n)).gasUsed;
   await snapshot.restore();
-  rows.push({ label, direct, relayed });
+  rows.push({ label, direct, relayed, nonce, balance });
 }
 
 // --- setup: role, tokens, warm forwarder nonces ----------------------------------------------------
@@ -118,26 +124,43 @@ await measure("approveCompletion (pays worker)", employer, escrow, "approveCompl
 await measure("agreeSettlement (pays worker)", employer, escrow, "agreeSettlement", [3n, 1n, 1n], end + 10n);
 await measure("claimPayment (after 72h)", worker, escrow, "claimPayment", [2n], end + 72n * 3600n);
 
-// --- first relayed request of a user (forwarder nonce 0 -> 1) vs a warm one -------------------------
-await relayedTx(coldA, token, "approve", [relayer.address, 0n], (await latest()) + 600n); // warm coldA only
-const snapshot = await networkHelpers.takeSnapshot();
-const warmFaucet = (await relayedTx(coldA, token, "faucet", [], (await latest()) + 600n)).gasUsed;
-await snapshot.restore();
-const coldFaucet = (await relayedTx(coldB, token, "faucet", [], (await latest()) + 600n)).gasUsed;
-await snapshot.restore();
-const directFaucet = (await directTx(coldA, token, "faucet", [])).gasUsed;
+// --- faucet matrix: token balance before (0 / >0) x forwarder nonce before (0 / >=1) ------------------
+// mA: balance 0, nonce warm | mB: balance 0, nonce 0 | mC: balance >0, nonce warm | mD: balance >0, nonce 0
+for (const u of [mC, mD]) await token.connect(u).faucet(); // direct: gives a balance, does not touch the nonce
+for (const u of [mA, mC]) await relayedTx(u, token, "approve", [relayer.address, 0n], (await latest()) + 600n); // warm nonce
+const matrix: { label: string; user: User; direct: bigint; relayed: bigint }[] = [];
+for (const [label, user] of [
+  ["balance 0,  nonce already used", mA],
+  ["balance 0,  first request (nonce 0)", mB],
+  ["balance >0, nonce already used", mC],
+  ["balance >0, first request (nonce 0)", mD],
+] as const) {
+  const snap = await networkHelpers.takeSnapshot();
+  const direct = (await directTx(user, token, "faucet", [])).gasUsed;
+  await snap.restore();
+  const relayed = (await relayedTx(user, token, "faucet", [], (await latest()) + 600n)).gasUsed;
+  await snap.restore();
+  matrix.push({ label, user, direct, relayed });
+}
 
 // --- report -----------------------------------------------------------------------------------------
 const pad = (s: string, n: number) => s.padEnd(n);
 console.log("Deployment gasUsed");
 for (const [label, gas] of deployGas) console.log(`  ${pad(label, 18)} ${gas}`);
-console.log("\nUser actions: direct vs relayed (forwarder nonce already used once, same state and timestamp)");
-console.log(`  ${pad("action", 36)} ${pad("direct", 9)} ${pad("relayed", 9)} overhead`);
+console.log("\nUser actions: direct vs relayed (same snapshot, timestamp and arguments)");
+console.log(`  ${pad("action", 36)} ${pad("fwd nonce", 10)} ${pad("token bal", 10)} ${pad("direct", 9)} ${pad("relayed", 9)} overhead`);
 for (const r of rows) {
   const diff = r.relayed - r.direct;
-  console.log(`  ${pad(r.label, 36)} ${pad(String(r.direct), 9)} ${pad(String(r.relayed), 9)} +${diff} (+${((Number(diff) / Number(r.direct)) * 100).toFixed(1)}%)`);
+  const bal = r.balance === 0n ? "0" : ">0";
+  console.log(
+    `  ${pad(r.label, 36)} ${pad(String(r.nonce), 10)} ${pad(bal, 10)} ${pad(String(r.direct), 9)} ${pad(String(r.relayed), 9)} +${diff} (+${((Number(diff) / Number(r.direct)) * 100).toFixed(1)}%)`,
+  );
 }
-console.log("\nForwarder nonce storage (faucet to a zero token balance)");
-console.log(`  direct                      ${directFaucet}`);
-console.log(`  relayed, nonce already used ${warmFaucet}`);
-console.log(`  relayed, first request      ${coldFaucet}  (+${coldFaucet - warmFaucet} for the user's first nonce write)`);
+console.log("\nfaucet matrix (totalSupply already > 0; direct calls never touch the forwarder nonce)");
+console.log(`  ${pad("condition (user before the call)", 38)} ${pad("direct", 9)} ${pad("relayed", 9)} overhead`);
+for (const m of matrix) {
+  console.log(`  ${pad(m.label, 38)} ${pad(String(m.direct), 9)} ${pad(String(m.relayed), 9)} +${m.relayed - m.direct}`);
+}
+const [a, b, c, d] = matrix;
+console.log(`  token balance 0 -> >0 costs (direct)        +${a.direct - c.direct}`);
+console.log(`  first forwarder nonce write costs (relayed) +${b.relayed - a.relayed} (balance 0), +${d.relayed - c.relayed} (balance >0)`);
