@@ -24,6 +24,9 @@ backend/storage/
 # Generated Prisma client
 backend/src/generated/
 
+# SQLite databases and their backups (local / test / archived)
+backend/data/
+
 # Build outputs
 dist/
 
