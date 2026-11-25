@@ -43,11 +43,11 @@ describe("JobEscrow: on-chain history (Blockchain Read for timeline / confirmati
 
     await escrow.connect(employer).createJob(WAGE, workStart, workEnd);
     await escrow.connect(employer).hireWorker(jobId, worker2.address);
-    await escrow.connect(worker2).rejectOffer(jobId);
+    await escrow.connect(worker2).rejectOffer(jobId, 1n);
     await escrow.connect(employer).hireWorker(jobId, worker.address);
-    await escrow.connect(employer).withdrawOffer(jobId);
+    await escrow.connect(employer).withdrawOffer(jobId, 2n);
     await escrow.connect(employer).hireWorker(jobId, worker.address);
-    await escrow.connect(worker).acceptHire(jobId);
+    await escrow.connect(worker).acceptHire(jobId, 3n);
     await escrow.connect(worker).requestCancellation(jobId);
     await escrow.connect(employer).rejectCancellation(jobId, await cancelNonce(escrow, jobId));
     await networkHelpers.time.increaseTo(workStart);
@@ -111,6 +111,40 @@ describe("JobEscrow: on-chain history (Blockchain Read for timeline / confirmati
     expect(job.status).to.equal(Status.PAID);
     expect(job.settlementNonce).to.equal(3n);
     expect(job.cancelNonce).to.equal(1n);
+  });
+
+  it("links every offer response to its offer through the offer nonce", async function () {
+    const { escrow, employer, worker, worker2 } = await networkHelpers.loadFixture(deployEscrowFixture);
+    const { workStart, workEnd } = await schedule();
+    const jobId = await escrow.nextJobId();
+
+    await escrow.connect(employer).createJob(WAGE, workStart, workEnd);
+    await escrow.connect(employer).hireWorker(jobId, worker.address); // offer 1
+    await escrow.connect(employer).withdrawOffer(jobId, 1n);
+    await escrow.connect(employer).hireWorker(jobId, worker.address); // offer 2, same worker
+    await escrow.connect(worker).rejectOffer(jobId, 2n);
+    await escrow.connect(employer).hireWorker(jobId, worker2.address); // offer 3
+    await escrow.connect(worker2).acceptHire(jobId, 3n);
+
+    const offerEvents = ["WorkerOffered", "OfferWithdrawn", "OfferRejected", "WorkerHired"];
+    const events = (await timeline(escrow, jobId)).filter((e) => offerEvents.includes(e.name));
+    expect(events.map((e) => [e.name, e.args.worker, e.args.nonce])).to.deep.equal([
+      ["WorkerOffered", worker.address, 1n],
+      ["OfferWithdrawn", worker.address, 1n],
+      ["WorkerOffered", worker.address, 2n],
+      ["OfferRejected", worker.address, 2n],
+      ["WorkerOffered", worker2.address, 3n],
+      ["WorkerHired", worker2.address, 3n],
+    ]);
+
+    // each response refers to exactly one offer of the same job, worker and nonce
+    const offers = new Map(events.filter((e) => e.name === "WorkerOffered").map((e) => [e.args.nonce, e]));
+    for (const response of events.filter((e) => e.name !== "WorkerOffered")) {
+      const offer = offers.get(response.args.nonce)!;
+      expect(offer.args.worker).to.equal(response.args.worker);
+      expect(offer.args.employer).to.equal(response.args.employer);
+    }
+    expect((await escrow.getJob(jobId)).offerNonce).to.equal(3n);
   });
 
   it("emits JobFinalized exactly once per job across all close paths", async function () {

@@ -134,35 +134,36 @@ describe("JobEscrow: admin and employer role", function () {
       const { escrow } = await networkHelpers.loadFixture(deployEscrowFixture);
       const writeFunctions: string[] = [];
       escrow.interface.forEachFunction((f) => {
-        if (!f.constant) writeFunctions.push(f.name);
+        if (!f.constant) writeFunctions.push(f.format("sighash"));
       });
 
+      // Full signatures, so a changed parameter list (e.g. the offer nonce) is caught too.
       expect(writeFunctions.sort()).to.deep.equal(
         [
-          // stage 3
-          "acceptAdmin",
-          "acceptHire",
-          "cancelJob",
-          "createJob",
-          "expireJob",
-          "grantEmployer",
-          "hireWorker",
-          "rejectOffer",
-          "revokeEmployer",
-          "transferAdmin",
-          "withdrawOffer",
+          // stage 3 (offer responses carry the offer nonce)
+          "acceptAdmin()",
+          "acceptHire(uint256,uint32)",
+          "cancelJob(uint256)",
+          "createJob(uint256,uint64,uint64)",
+          "expireJob(uint256)",
+          "grantEmployer(address)",
+          "hireWorker(uint256,address)",
+          "rejectOffer(uint256,uint32)",
+          "revokeEmployer(address)",
+          "transferAdmin(address)",
+          "withdrawOffer(uint256,uint32)",
           // stage 4
-          "agreeCancellation",
-          "approveCompletion",
-          "claimPayment",
-          "rejectCancellation",
-          "requestCancellation",
+          "agreeCancellation(uint256,uint64)",
+          "approveCompletion(uint256)",
+          "claimPayment(uint256)",
+          "rejectCancellation(uint256,uint64)",
+          "requestCancellation(uint256)",
           // stage 5
-          "agreeSettlement",
-          "proposeSettlement",
-          "raiseDispute",
-          "rejectSettlement",
-          "withdrawSettlement",
+          "agreeSettlement(uint256,uint64,uint8)",
+          "proposeSettlement(uint256,uint8)",
+          "raiseDispute(uint256)",
+          "rejectSettlement(uint256,uint64)",
+          "withdrawSettlement(uint256,uint64)",
         ].sort(),
       );
     });

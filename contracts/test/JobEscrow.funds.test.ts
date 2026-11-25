@@ -289,7 +289,7 @@ describe("JobEscrow: fund conservation, isolation and reentrancy", function () {
       const jobId = await f.escrow.nextJobId();
       await f.escrow.connect(f.employer).createJob(wage, s.workStart, s.workEnd);
       await f.escrow.connect(f.employer).hireWorker(jobId, f.attackerAddress);
-      await f.attacker.execute(f.iface.encodeFunctionData("acceptHire", [jobId]));
+      await f.attacker.execute(f.iface.encodeFunctionData("acceptHire", [jobId, 1n]));
       return { jobId, wage, ...s };
     }
 
@@ -346,7 +346,7 @@ describe("JobEscrow: fund conservation, isolation and reentrancy", function () {
       const f = await networkHelpers.loadFixture(hostileFixture);
       const job = await attackerEmployerJob(f);
       await f.attacker.execute(f.iface.encodeFunctionData("hireWorker", [job.jobId, f.worker.address]));
-      await f.escrow.connect(f.worker).acceptHire(job.jobId);
+      await f.escrow.connect(f.worker).acceptHire(job.jobId, 1n);
       await f.escrow.connect(f.worker).requestCancellation(job.jobId);
       await f.hostile.setHookEnabled(true);
       const before = await f.hostile.balanceOf(f.attackerAddress);
@@ -394,7 +394,7 @@ describe("JobEscrow: fund conservation, isolation and reentrancy", function () {
       const f = await networkHelpers.loadFixture(hostileFixture);
       const job = await attackerEmployerJob(f);
       await f.attacker.execute(f.iface.encodeFunctionData("hireWorker", [job.jobId, f.worker.address]));
-      await f.escrow.connect(f.worker).acceptHire(job.jobId);
+      await f.escrow.connect(f.worker).acceptHire(job.jobId, 1n);
       await networkHelpers.time.increaseTo(job.workStart);
       await f.attacker.execute(f.iface.encodeFunctionData("raiseDispute", [job.jobId]));
       await f.escrow.connect(f.worker).proposeSettlement(job.jobId, SettlementOutcome.REFUND_EMPLOYER);

@@ -7,6 +7,7 @@ import {
   deployEscrowFixture,
   ethers,
   networkHelpers,
+  offerNonce,
   Status,
 } from "./helpers/jobEscrow.js";
 
@@ -18,7 +19,7 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
 
       await expect(escrow.connect(employer).hireWorker(jobId, worker.address))
         .to.emit(escrow, "WorkerOffered")
-        .withArgs(jobId, employer.address, worker.address);
+        .withArgs(jobId, employer.address, worker.address, 1n);
 
       const job = await escrow.getJob(jobId);
       expect(job.status).to.equal(Status.OFFERED);
@@ -75,9 +76,9 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const { escrow, employer, worker } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { jobId } = await createOfferedJob(escrow, employer, worker);
 
-      await expect(escrow.connect(worker).acceptHire(jobId))
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n))
         .to.emit(escrow, "WorkerHired")
-        .withArgs(jobId, employer.address, worker.address);
+        .withArgs(jobId, employer.address, worker.address, 1n);
 
       const job = await escrow.getJob(jobId);
       expect(job.status).to.equal(Status.HIRED);
@@ -90,7 +91,7 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const { jobId } = await createOfferedJob(escrow, employer, worker);
 
       for (const caller of [worker2, employer, outsider, admin]) {
-        await expect(escrow.connect(caller).acceptHire(jobId))
+        await expect(escrow.connect(caller).acceptHire(jobId, 1n))
           .to.be.revertedWithCustomError(escrow, "NotOfferedWorker")
           .withArgs(jobId);
       }
@@ -99,12 +100,12 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
     it("cannot be called on FUNDED or already HIRED jobs", async function () {
       const { escrow, employer, worker } = await networkHelpers.loadFixture(deployEscrowFixture);
       const funded = await createJob(escrow, employer);
-      await expect(escrow.connect(worker).acceptHire(funded.jobId))
+      await expect(escrow.connect(worker).acceptHire(funded.jobId, 0n))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(funded.jobId, Status.FUNDED);
 
       const hired = await createHiredJob(escrow, employer, worker);
-      await expect(escrow.connect(worker).acceptHire(hired.jobId))
+      await expect(escrow.connect(worker).acceptHire(hired.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(hired.jobId, Status.HIRED);
     });
@@ -115,26 +116,28 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const { escrow, employer, worker, worker2 } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { jobId } = await createOfferedJob(escrow, employer, worker);
 
-      await expect(escrow.connect(employer).withdrawOffer(jobId))
+      await expect(escrow.connect(employer).withdrawOffer(jobId, 1n))
         .to.emit(escrow, "OfferWithdrawn")
-        .withArgs(jobId, employer.address, worker.address);
+        .withArgs(jobId, employer.address, worker.address, 1n);
 
       const job = await escrow.getJob(jobId);
       expect(job.status).to.equal(Status.FUNDED);
       expect(job.worker).to.equal(ethers.ZeroAddress);
 
-      await expect(escrow.connect(worker).acceptHire(jobId)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
       await escrow.connect(employer).hireWorker(jobId, worker2.address);
-      await expect(escrow.connect(worker2).acceptHire(jobId)).to.emit(escrow, "WorkerHired");
+      await expect(escrow.connect(worker2).acceptHire(jobId, 2n))
+        .to.emit(escrow, "WorkerHired")
+        .withArgs(jobId, employer.address, worker2.address, 2n);
     });
 
     it("worker rejects the offer: back to FUNDED, worker cleared, can re-offer", async function () {
       const { escrow, employer, worker, worker2 } = await networkHelpers.loadFixture(deployEscrowFixture);
       const { jobId } = await createOfferedJob(escrow, employer, worker);
 
-      await expect(escrow.connect(worker).rejectOffer(jobId))
+      await expect(escrow.connect(worker).rejectOffer(jobId, 1n))
         .to.emit(escrow, "OfferRejected")
-        .withArgs(jobId, employer.address, worker.address);
+        .withArgs(jobId, employer.address, worker.address, 1n);
 
       const job = await escrow.getJob(jobId);
       expect(job.status).to.equal(Status.FUNDED);
@@ -150,13 +153,13 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const { jobId } = await createOfferedJob(escrow, employer, worker);
 
       for (const caller of [worker, employer2, outsider, admin]) {
-        await expect(escrow.connect(caller).withdrawOffer(jobId)).to.be.revertedWithCustomError(
+        await expect(escrow.connect(caller).withdrawOffer(jobId, 1n)).to.be.revertedWithCustomError(
           escrow,
           "NotJobEmployer",
         );
       }
       for (const caller of [worker2, employer, outsider, admin]) {
-        await expect(escrow.connect(caller).rejectOffer(jobId)).to.be.revertedWithCustomError(
+        await expect(escrow.connect(caller).rejectOffer(jobId, 1n)).to.be.revertedWithCustomError(
           escrow,
           "NotOfferedWorker",
         );
@@ -166,18 +169,18 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
     it("cannot withdraw or reject when there is no pending offer (FUNDED or HIRED)", async function () {
       const { escrow, employer, worker } = await networkHelpers.loadFixture(deployEscrowFixture);
       const funded = await createJob(escrow, employer);
-      await expect(escrow.connect(employer).withdrawOffer(funded.jobId))
+      await expect(escrow.connect(employer).withdrawOffer(funded.jobId, 0n))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(funded.jobId, Status.FUNDED);
-      await expect(escrow.connect(worker).rejectOffer(funded.jobId))
+      await expect(escrow.connect(worker).rejectOffer(funded.jobId, 0n))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(funded.jobId, Status.FUNDED);
 
       const hired = await createHiredJob(escrow, employer, worker);
-      await expect(escrow.connect(employer).withdrawOffer(hired.jobId))
+      await expect(escrow.connect(employer).withdrawOffer(hired.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(hired.jobId, Status.HIRED);
-      await expect(escrow.connect(worker).rejectOffer(hired.jobId))
+      await expect(escrow.connect(worker).rejectOffer(hired.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(hired.jobId, Status.HIRED);
     });
@@ -204,10 +207,10 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const b = await createOfferedJob(escrow, employer, worker);
 
       await atTimestamp(a.workStart - 1n);
-      await expect(escrow.connect(worker).acceptHire(a.jobId)).to.emit(escrow, "WorkerHired");
+      await expect(escrow.connect(worker).acceptHire(a.jobId, 1n)).to.emit(escrow, "WorkerHired");
 
       await atTimestamp(b.workStart);
-      await expect(escrow.connect(worker).acceptHire(b.jobId))
+      await expect(escrow.connect(worker).acceptHire(b.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "WorkAlreadyStarted")
         .withArgs(b.jobId);
     });
@@ -218,10 +221,10 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const b = await createOfferedJob(escrow, employer, worker);
 
       await atTimestamp(a.workStart - 1n);
-      await expect(escrow.connect(employer).withdrawOffer(a.jobId)).to.emit(escrow, "OfferWithdrawn");
+      await expect(escrow.connect(employer).withdrawOffer(a.jobId, 1n)).to.emit(escrow, "OfferWithdrawn");
 
       await atTimestamp(b.workStart);
-      await expect(escrow.connect(employer).withdrawOffer(b.jobId))
+      await expect(escrow.connect(employer).withdrawOffer(b.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "WorkAlreadyStarted")
         .withArgs(b.jobId);
     });
@@ -232,10 +235,10 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const b = await createOfferedJob(escrow, employer, worker);
 
       await atTimestamp(a.workStart - 1n);
-      await expect(escrow.connect(worker).rejectOffer(a.jobId)).to.emit(escrow, "OfferRejected");
+      await expect(escrow.connect(worker).rejectOffer(a.jobId, 1n)).to.emit(escrow, "OfferRejected");
 
       await atTimestamp(b.workStart);
-      await expect(escrow.connect(worker).rejectOffer(b.jobId))
+      await expect(escrow.connect(worker).rejectOffer(b.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "WorkAlreadyStarted")
         .withArgs(b.jobId);
     });
@@ -254,7 +257,7 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       await expect(escrow.connect(employer).hireWorker(funded.jobId, worker.address))
         .to.be.revertedWithCustomError(escrow, "NotEmployer")
         .withArgs(employer.address);
-      await expect(escrow.connect(worker).acceptHire(offered.jobId))
+      await expect(escrow.connect(worker).acceptHire(offered.jobId, 1n))
         .to.be.revertedWithCustomError(escrow, "NotEmployer")
         .withArgs(employer.address);
 
@@ -270,8 +273,8 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const toExpire = await createJob(escrow, employer);
       await escrow.connect(admin).revokeEmployer(employer.address);
 
-      await expect(escrow.connect(employer).withdrawOffer(toWithdraw.jobId)).to.emit(escrow, "OfferWithdrawn");
-      await expect(escrow.connect(worker).rejectOffer(toReject.jobId)).to.emit(escrow, "OfferRejected");
+      await expect(escrow.connect(employer).withdrawOffer(toWithdraw.jobId, 1n)).to.emit(escrow, "OfferWithdrawn");
+      await expect(escrow.connect(worker).rejectOffer(toReject.jobId, 1n)).to.emit(escrow, "OfferRejected");
       await expect(escrow.connect(employer).cancelJob(toCancel.jobId)).to.emit(escrow, "JobFinalized");
 
       await atTimestamp(toExpire.workStart);
@@ -283,12 +286,12 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       const { jobId } = await createOfferedJob(escrow, employer, worker);
 
       await escrow.connect(admin).revokeEmployer(employer.address);
-      await expect(escrow.connect(worker).acceptHire(jobId)).to.be.revertedWithCustomError(escrow, "NotEmployer");
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n)).to.be.revertedWithCustomError(escrow, "NotEmployer");
 
       await escrow.connect(admin).grantEmployer(employer.address);
-      await expect(escrow.connect(worker).acceptHire(jobId))
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n))
         .to.emit(escrow, "WorkerHired")
-        .withArgs(jobId, employer.address, worker.address);
+        .withArgs(jobId, employer.address, worker.address, 1n);
     });
 
     it("does not allow acceptance after workStart even if the role is re-granted", async function () {
@@ -299,7 +302,7 @@ describe("JobEscrow: hiring (offer / accept / withdraw / reject)", function () {
       await escrow.connect(admin).grantEmployer(employer.address);
 
       await atTimestamp(workStart);
-      await expect(escrow.connect(worker).acceptHire(jobId)).to.be.revertedWithCustomError(
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n)).to.be.revertedWithCustomError(
         escrow,
         "WorkAlreadyStarted",
       );

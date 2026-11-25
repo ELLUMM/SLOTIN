@@ -157,9 +157,9 @@ describe("JobEscrow: pre-hire closing (cancelJob / expireJob)", function () {
       await expect(escrow.connect(employer).hireWorker(jobId, worker.address))
         .to.be.revertedWithCustomError(escrow, "InvalidStatus")
         .withArgs(jobId, Status.CANCELLED);
-      await expect(escrow.connect(employer).withdrawOffer(jobId)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
-      await expect(escrow.connect(worker).rejectOffer(jobId)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
-      await expect(escrow.connect(worker).acceptHire(jobId)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
+      await expect(escrow.connect(employer).withdrawOffer(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
+      await expect(escrow.connect(worker).rejectOffer(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
+      await expect(escrow.connect(worker).acceptHire(jobId, 1n)).to.be.revertedWithCustomError(escrow, "InvalidStatus");
 
       await atTimestamp(workStart);
       await expect(escrow.connect(employer).expireJob(jobId))

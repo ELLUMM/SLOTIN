@@ -30,7 +30,7 @@ describe("JobEscrow: completion approval and 72h timeout claim", function () {
       const jobId = await escrow.nextJobId();
       await escrow.connect(employer).createJob(1n, maxU64 - 1n, maxU64);
       await escrow.connect(employer).hireWorker(jobId, worker.address);
-      await escrow.connect(worker).acceptHire(jobId);
+      await escrow.connect(worker).acceptHire(jobId, 1n);
 
       expect(await escrow.paymentDeadline(jobId)).to.equal(maxU64 + DISPUTE_WINDOW);
       await expect(escrow.connect(worker).claimPayment(jobId))

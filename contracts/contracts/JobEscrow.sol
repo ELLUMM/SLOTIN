@@ -61,6 +61,7 @@ contract JobEscrow is ReentrancyGuard {
         CompletionType completionType;
         address worker; // offered worker (OFFERED) or hired worker (HIRED and later); zero otherwise
         uint64 workEnd;
+        uint32 offerNonce; // version of the latest hiring offer (incremented on each offer, never reset)
         uint256 wage;
         address cancelRequester; // pending mutual-cancellation requester; void once now >= workStart
         uint64 cancelNonce; // version of the latest cancellation request (incremented on each request)
@@ -96,10 +97,10 @@ contract JobEscrow is ReentrancyGuard {
     event EmployerRevoked(address indexed account);
 
     event JobCreated(uint256 indexed jobId, address indexed employer, uint256 wage, uint64 workStart, uint64 workEnd);
-    event WorkerOffered(uint256 indexed jobId, address indexed employer, address indexed worker);
-    event OfferWithdrawn(uint256 indexed jobId, address indexed employer, address indexed worker);
-    event OfferRejected(uint256 indexed jobId, address indexed employer, address indexed worker);
-    event WorkerHired(uint256 indexed jobId, address indexed employer, address indexed worker);
+    event WorkerOffered(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
+    event OfferWithdrawn(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
+    event OfferRejected(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
+    event WorkerHired(uint256 indexed jobId, address indexed employer, address indexed worker, uint32 nonce);
     event CancellationRequested(uint256 indexed jobId, address indexed requester, uint64 nonce);
     event CancellationRejected(uint256 indexed jobId, address indexed requester, address indexed rejecter, uint64 nonce);
     event DisputeRaised(uint256 indexed jobId, address indexed employer, address indexed worker);
@@ -134,6 +135,7 @@ contract JobEscrow is ReentrancyGuard {
     error NotJobEmployer(uint256 jobId);
     error NotOfferedWorker(uint256 jobId);
     error InvalidWorker();
+    error OfferNonceMismatch(uint256 jobId, uint32 current, uint32 provided);
     error InvalidStatus(uint256 jobId, Status current);
     error WorkAlreadyStarted(uint256 jobId);
     error WorkNotStarted(uint256 jobId);
@@ -226,6 +228,7 @@ contract JobEscrow is ReentrancyGuard {
             completionType: CompletionType.NONE,
             worker: address(0),
             workEnd: workEnd,
+            offerNonce: 0,
             wage: wage,
             cancelRequester: address(0),
             cancelNonce: 0,
@@ -244,6 +247,8 @@ contract JobEscrow is ReentrancyGuard {
 
     // ---------------------------------------------------------------------
     // Hiring (all allowed only before work start)
+    // Each offer gets a new version (offerNonce). Responses name the version they answer, so a
+    // response meant for an earlier offer can never apply to a later offer, even to the same worker.
     // ---------------------------------------------------------------------
 
     function hireWorker(uint256 jobId, address worker) external {
@@ -254,45 +259,52 @@ contract JobEscrow is ReentrancyGuard {
         _requireBeforeStart(jobId, job);
         if (worker == address(0) || worker == job.employer) revert InvalidWorker();
 
+        uint32 nonce = job.offerNonce + 1;
+        job.offerNonce = nonce;
         job.worker = worker;
         job.status = Status.OFFERED;
-        emit WorkerOffered(jobId, job.employer, worker);
+        emit WorkerOffered(jobId, job.employer, worker, nonce);
     }
 
-    function withdrawOffer(uint256 jobId) external {
+    /// @notice Employer withdraws offer `nonce`.
+    function withdrawOffer(uint256 jobId, uint32 nonce) external {
         Job storage job = _existingJob(jobId);
         if (msg.sender != job.employer) revert NotJobEmployer(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
         _requireBeforeStart(jobId, job);
+        _requireOfferNonce(jobId, job, nonce);
 
         address worker = job.worker;
         job.worker = address(0);
         job.status = Status.FUNDED;
-        emit OfferWithdrawn(jobId, job.employer, worker);
+        emit OfferWithdrawn(jobId, job.employer, worker, nonce);
     }
 
-    function rejectOffer(uint256 jobId) external {
+    /// @notice Offered worker rejects offer `nonce`.
+    function rejectOffer(uint256 jobId, uint32 nonce) external {
         Job storage job = _existingJob(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
         if (msg.sender != job.worker) revert NotOfferedWorker(jobId);
         _requireBeforeStart(jobId, job);
+        _requireOfferNonce(jobId, job, nonce);
 
         job.worker = address(0);
         job.status = Status.FUNDED;
-        emit OfferRejected(jobId, job.employer, msg.sender);
+        emit OfferRejected(jobId, job.employer, msg.sender, nonce);
     }
 
-    /// @notice Offered worker accepts. Checks the employer's current role at acceptance time,
+    /// @notice Offered worker accepts offer `nonce`. Checks the employer's current role at acceptance time,
     ///         so a revoked employer's pending offer cannot be accepted until the role is granted again.
-    function acceptHire(uint256 jobId) external {
+    function acceptHire(uint256 jobId, uint32 nonce) external {
         Job storage job = _existingJob(jobId);
         _requireStatus(jobId, job, Status.OFFERED);
         if (msg.sender != job.worker) revert NotOfferedWorker(jobId);
         _requireBeforeStart(jobId, job);
+        _requireOfferNonce(jobId, job, nonce);
         if (!isEmployer[job.employer]) revert NotEmployer(job.employer);
 
         job.status = Status.HIRED;
-        emit WorkerHired(jobId, job.employer, msg.sender);
+        emit WorkerHired(jobId, job.employer, msg.sender, nonce);
     }
 
     // ---------------------------------------------------------------------
@@ -511,6 +523,11 @@ contract JobEscrow is ReentrancyGuard {
 
     function _requireParty(uint256 jobId, Job storage job) private view {
         if (msg.sender != job.employer && msg.sender != job.worker) revert NotJobParty(jobId);
+    }
+
+    /// @dev While OFFERED, offerNonce is the version of the current offer.
+    function _requireOfferNonce(uint256 jobId, Job storage job, uint32 nonce) private view {
+        if (nonce != job.offerNonce) revert OfferNonceMismatch(jobId, job.offerNonce, nonce);
     }
 
     /// @dev Shared checks for answering a cancellation request: HIRED, before start,

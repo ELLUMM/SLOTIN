@@ -166,7 +166,7 @@ describe("JobEscrow: raiseDispute (employer only, workStart <= now < deadline)",
     const jobId = await escrow.nextJobId();
     await escrow.connect(employer).createJob(1n, maxU64 - 1n, maxU64);
     await escrow.connect(employer).hireWorker(jobId, worker.address);
-    await escrow.connect(worker).acceptHire(jobId);
+    await escrow.connect(worker).acceptHire(jobId, 1n);
 
     await expect(escrow.connect(employer).raiseDispute(jobId))
       .to.be.revertedWithCustomError(escrow, "WorkNotStarted")

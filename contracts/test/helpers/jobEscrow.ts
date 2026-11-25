@@ -85,17 +85,22 @@ export async function createJob(
   return { jobId, wage, workStart, workEnd };
 }
 
-/** Creates a job and moves it to OFFERED for `worker`. */
+/** Version of the latest hiring offer of `jobId` (the current offer while OFFERED). */
+export async function offerNonce(escrow: Escrow, jobId: bigint) {
+  return (await escrow.getJob(jobId)).offerNonce;
+}
+
+/** Creates a job and moves it to OFFERED for `worker` (offer nonce 1). */
 export async function createOfferedJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
   const job = await createJob(escrow, employer, opts);
   await escrow.connect(employer).hireWorker(job.jobId, worker.address);
-  return job;
+  return { ...job, offerNonce: await offerNonce(escrow, job.jobId) };
 }
 
 /** Creates a job and moves it to HIRED with `worker`. */
 export async function createHiredJob(escrow: Escrow, employer: Signer, worker: Signer, opts = {}) {
   const job = await createOfferedJob(escrow, employer, worker, opts);
-  await escrow.connect(worker).acceptHire(job.jobId);
+  await escrow.connect(worker).acceptHire(job.jobId, job.offerNonce);
   return job;
 }
 
