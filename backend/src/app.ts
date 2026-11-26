@@ -1,18 +1,27 @@
 /**
- * HTTP app (stage 7): GET /health, GET /config, JSON 404 and error handling.
- * Feature routes (auth, postings, relay, history ...) are added in later stages.
+ * HTTP app: GET /health, GET /config, JSON 404 and error handling (stage 7); accounts and wallet
+ * linking (stage 8). Feature routes (approvals, postings, relay, history ...) are added in later stages.
  */
 import express from "express";
 import type { DeploymentRecord } from "../../shared/deployment/verify.js";
-import type { ChainNetwork } from "./config/env.js";
+import { accountRoutes } from "./auth/routes.js";
+import type { AuthConfig, ChainNetwork } from "./config/env.js";
+import type { Db } from "./db/client.js";
 import { getLatestBlockTime, type BlockSource } from "./chain/time.js";
 import { errorHandler, notFound } from "./http/errors.js";
+import { walletRoutes } from "./wallet/routes.js";
 
 export interface AppDeps {
   network: ChainNetwork;
   record: DeploymentRecord;
   provider: BlockSource;
   signatureTtlSeconds: number;
+  db: Db;
+  auth: AuthConfig;
+  /** relayer address (cannot be linked as a user wallet) */
+  relayerAddress: string;
+  /** server time in milliseconds (injected by tests) */
+  now?: () => number;
   log?: (message: string, error: unknown) => void;
 }
 
@@ -65,6 +74,24 @@ export function createApp(deps: AppDeps) {
   app.get("/config", (_req, res) => {
     res.json(config);
   });
+
+  const now = deps.now ?? Date.now;
+  const { auth, db } = deps;
+  app.use(
+    accountRoutes({ db, jwtSecret: auth.jwtSecret, jwtExpiresInSeconds: auth.jwtExpiresInSeconds, rateLimit: auth.rateLimit, now }),
+  );
+  app.use(
+    walletRoutes({
+      db,
+      jwtSecret: auth.jwtSecret,
+      appOrigin: auth.appOrigin,
+      chainId: deps.record.chainId,
+      relayerAddress: deps.relayerAddress,
+      walletNonceTtlSeconds: auth.walletNonceTtlSeconds,
+      rateLimit: auth.rateLimit,
+      now,
+    }),
+  );
 
   app.use(notFound);
   app.use(errorHandler(deps.log ?? ((m, e) => console.error(m, e))));

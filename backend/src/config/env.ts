@@ -56,6 +56,23 @@ const schema = (publicAddresses: readonly string[]) => z
       .regex(/^0x[0-9a-fA-F]{64}$/, "must be 0x followed by 64 hex digits")
       .optional(),
     SIGNATURE_TTL_SECONDS: z.coerce.number().int().positive().default(600),
+    // --- authentication and wallet linking (stage 8) ---
+    JWT_SECRET: z
+      .string()
+      .refine((s) => Buffer.byteLength(s, "utf8") >= 32, "must be a random secret of at least 32 bytes"),
+    JWT_EXPIRES_IN: z
+      .string()
+      .regex(/^[1-9][0-9]*[smhd]$/, "must be a positive duration such as 2h, 90m, 3600s or 1d")
+      .default("2h"),
+    APP_ORIGIN: z
+      .url({ protocol: /^https?$/ })
+      .refine((s) => URL.canParse(s) && new URL(s).origin === s, "must be an origin only: scheme://host[:port], no path or trailing slash"),
+    WALLET_NONCE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+    RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
+    LOGIN_EMAIL_FAILURE_LIMIT: z.coerce.number().int().positive().default(10),
+    LOGIN_IP_LIMIT: z.coerce.number().int().positive().default(50),
+    SIGNUP_IP_LIMIT: z.coerce.number().int().positive().default(20),
+    WALLET_NONCE_USER_LIMIT: z.coerce.number().int().positive().default(20),
   })
   .superRefine((v, ctx) => {
     if (v.CHAIN_NETWORK === "localhost") {
@@ -83,6 +100,36 @@ export type Relayer =
   | { kind: "node-account"; index: number }
   | { kind: "private-key"; privateKey: string };
 
+/** Authentication and wallet-linking settings (stage 8). All times are server time. */
+export interface AuthConfig {
+  /** HS256 key (never logged or returned) */
+  jwtSecret: string;
+  /** JWT validity in seconds (JWT_EXPIRES_IN, default 2h) */
+  jwtExpiresInSeconds: number;
+  /** origin the wallet-link message is bound to (ERC-4361 scheme, domain and URI) */
+  appOrigin: string;
+  walletNonceTtlSeconds: number;
+  rateLimit: {
+    windowSeconds: number;
+    /** failed logins per email per window */
+    loginEmailFailures: number;
+    /** login requests per client IP per window */
+    loginIp: number;
+    /** signup requests per client IP per window */
+    signupIp: number;
+    /** wallet nonce requests per user per window */
+    walletNonceUser: number;
+  };
+}
+
+const DURATION_UNIT_SECONDS = { s: 1, m: 60, h: 3600, d: 86400 } as const;
+
+/** "2h" -> 7200 (format checked by the schema). */
+export function durationSeconds(value: string): number {
+  const unit = value.slice(-1) as keyof typeof DURATION_UNIT_SECONDS;
+  return Number(value.slice(0, -1)) * DURATION_UNIT_SECONDS[unit];
+}
+
 export interface Env {
   port: number;
   network: ChainNetwork;
@@ -93,6 +140,7 @@ export interface Env {
   databaseUrl: string;
   relayer: Relayer;
   signatureTtlSeconds: number;
+  auth: AuthConfig;
 }
 
 export class EnvError extends Error {
@@ -135,5 +183,18 @@ export function loadEnv(
         ? { kind: "node-account", index: v.RELAYER_ACCOUNT_INDEX! }
         : { kind: "private-key", privateKey: v.RELAYER_PRIVATE_KEY! },
     signatureTtlSeconds: v.SIGNATURE_TTL_SECONDS,
+    auth: {
+      jwtSecret: v.JWT_SECRET,
+      jwtExpiresInSeconds: durationSeconds(v.JWT_EXPIRES_IN),
+      appOrigin: v.APP_ORIGIN,
+      walletNonceTtlSeconds: v.WALLET_NONCE_TTL_SECONDS,
+      rateLimit: {
+        windowSeconds: v.RATE_LIMIT_WINDOW_SECONDS,
+        loginEmailFailures: v.LOGIN_EMAIL_FAILURE_LIMIT,
+        loginIp: v.LOGIN_IP_LIMIT,
+        signupIp: v.SIGNUP_IP_LIMIT,
+        walletNonceUser: v.WALLET_NONCE_USER_LIMIT,
+      },
+    },
   };
 }

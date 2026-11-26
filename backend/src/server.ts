@@ -30,7 +30,15 @@ export async function startServer(env: Env, log: (line: string) => void = consol
     log(`Network ${env.network}, chainId ${record.chainId}, JobEscrow ${record.contracts.JobEscrow.address}`);
     log(`Relayer ${report.relayerAddress} (${env.relayer.kind}), database binding ${report.binding.status}`);
 
-    const app = createApp({ network: env.network, record, provider, signatureTtlSeconds: env.signatureTtlSeconds });
+    const app = createApp({
+      network: env.network,
+      record,
+      provider,
+      signatureTtlSeconds: env.signatureTtlSeconds,
+      db,
+      auth: env.auth,
+      relayerAddress: report.relayerAddress,
+    });
     const server = await new Promise<Server>((resolve, reject) => {
       const s = app.listen(env.port, () => resolve(s));
       s.once("error", reject);

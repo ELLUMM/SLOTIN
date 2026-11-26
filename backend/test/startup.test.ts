@@ -10,7 +10,7 @@ import { runStartupChecks, StartupCheckError } from "../src/chain/startup.ts";
 import { DeploymentBindingError } from "../src/db/binding.ts";
 import type { Db } from "../src/db/client.ts";
 import { startServer } from "../src/server.ts";
-import { emptyTestDb, localEnv, requireLocalNode, TEST_DATABASE_URL } from "./helpers.ts";
+import { emptyTestDb, localEnv, requireLocalNode, TEST_APP_ORIGIN, TEST_DATABASE_URL, TEST_JWT_SECRET } from "./helpers.ts";
 
 const failedNames = (e: unknown) => (e as StartupCheckError).results.filter((r) => !r.ok).map((r) => r.name);
 
@@ -137,6 +137,7 @@ describe("server start (in process and as a process)", () => {
       assert.equal(res.status, 200);
       assert.ok(lines.some((l) => l.startsWith("Startup checks passed")));
       assert.ok(!lines.join("\n").includes("127.0.0.1:8545"), "the RPC URL is not logged");
+      assert.ok(!lines.join("\n").includes(TEST_JWT_SECRET), "the JWT secret is not logged");
     } finally {
       await running.close();
     }
@@ -167,6 +168,8 @@ describe("server start (in process and as a process)", () => {
     DEPLOYMENT_FILE: "../contracts/deployments/localhost.json",
     DATABASE_URL: TEST_DATABASE_URL,
     RELAYER_ACCOUNT_INDEX: "19",
+    JWT_SECRET: TEST_JWT_SECRET,
+    APP_ORIGIN: TEST_APP_ORIGIN,
   };
 
   it("as a process: invalid configuration exits with code 1 and the reasons", async () => {

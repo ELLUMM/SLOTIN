@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { Wallet } from "ethers";
@@ -10,6 +11,8 @@ const LOCAL = {
   DEPLOYMENT_FILE: "../contracts/deployments/localhost.json",
   DATABASE_URL: "file:./data/local.db",
   RELAYER_ACCOUNT_INDEX: "19",
+  JWT_SECRET: randomBytes(32).toString("hex"), // generated at run time
+  APP_ORIGIN: "http://localhost:5173",
 };
 // keys are generated at run time; no private key is written in the repository
 const DEDICATED = Wallet.createRandom();

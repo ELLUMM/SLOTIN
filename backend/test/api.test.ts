@@ -5,8 +5,9 @@ import express from "express";
 import type { JsonRpcProvider } from "ethers";
 import { createApp } from "../src/app.ts";
 import { type DeploymentRecord, loadDeploymentRecord } from "../src/chain/deployment.ts";
+import { createDb, type Db } from "../src/db/client.ts";
 import { AppError, errorHandler } from "../src/http/errors.ts";
-import { localEnv, requireLocalNode } from "./helpers.ts";
+import { localEnv, requireLocalNode, TEST_DATABASE_URL } from "./helpers.ts";
 
 // JSON response bodies are checked field by field in the tests
 type Json = any;
@@ -24,14 +25,20 @@ describe("HTTP API: /health, /config, errors", () => {
   let provider: JsonRpcProvider;
   let record: DeploymentRecord;
   let api: Awaited<ReturnType<typeof serve>>;
+  let db: Db;
+  let common: { db: Db; auth: typeof env.auth; relayerAddress: string; signatureTtlSeconds: number; log: () => void };
 
   before(async () => {
     provider = await requireLocalNode();
     record = await loadDeploymentRecord(env.deploymentFile);
-    api = await serve(createApp({ network: "localhost", record, provider, signatureTtlSeconds: 600, log: () => {} }));
+    db = createDb(TEST_DATABASE_URL);
+    const accounts: string[] = await provider.send("eth_accounts", []);
+    common = { db, auth: env.auth, relayerAddress: accounts[19], signatureTtlSeconds: 600, log: () => {} };
+    api = await serve(createApp({ network: "localhost", record, provider, ...common }));
   });
   after(async () => {
     await api?.close();
+    await db?.$disconnect();
     provider?.destroy();
   });
 
@@ -66,7 +73,7 @@ describe("HTTP API: /health, /config, errors", () => {
       verifyingContract: record.contracts.Forwarder.address,
     });
     // nothing private: no RPC URL, database URL, relayer settings or keys
-    for (const secret of ["8545", "127.0.0.1", "file:", ".db", "RELAYER", "PRIVATE", "DATABASE", "rpc"]) {
+    for (const secret of ["8545", "127.0.0.1", "file:", ".db", "RELAYER", "PRIVATE", "DATABASE", "rpc", "JWT", env.auth.jwtSecret]) {
       assert.ok(!text.includes(secret), secret);
     }
   });
@@ -86,7 +93,7 @@ describe("HTTP API: /health, /config, errors", () => {
 
   it("GET /health answers 503 when the chain is unreachable (no server-time fallback); /config still works", async () => {
     const down = { getBlock: async (): Promise<never> => Promise.reject(new Error("ECONNREFUSED")) };
-    const offline = await serve(createApp({ network: "localhost", record, provider: down, signatureTtlSeconds: 600, log: () => {} }));
+    const offline = await serve(createApp({ network: "localhost", record, provider: down, ...common }));
     try {
       const res = await fetch(`${offline.base}/health`);
       assert.equal(res.status, 503);

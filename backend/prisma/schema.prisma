@@ -1,4 +1,4 @@
-// SlotIn backend schema (stage 7). One SQLite file per network (local.db / sepolia.db / test.db).
+// SlotIn backend schema (stage 7; WalletNonce address/message added in stage 8). One SQLite file per network (local.db / sepolia.db / test.db).
 //
 // Not stored here (read from the chain on request, DECISIONS.md §9-8): job status, wage payments,
 // disputes and settlements, SlotIn career counts and aggregates, two-way transaction history,
@@ -63,11 +63,18 @@ model User {
   relayRequests          RelayRequest[]
 }
 
-/// One-time nonce for wallet linking (SIWE principles, 5-minute validity; stage 8).
+/// One-time nonce for wallet linking (ERC-4361 / SIWE, stage 8). The server builds the whole message,
+/// stores it here and verifies only this stored original. Issuing a new nonce marks the user's unused
+/// ones as used; a nonce is consumed on any link attempt (also when the signature check fails).
 model WalletNonce {
   id        Int       @id @default(autoincrement())
   userId    Int
+  /// EIP-55 checksum address the nonce was requested for (the signer must be this address)
+  address   String
+  /// exact ERC-4361 message text the user signs
+  message   String
   nonce     String    @unique
+  /// server time (WALLET_NONCE_TTL_SECONDS after issue, default 300 s)
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())

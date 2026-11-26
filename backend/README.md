@@ -7,12 +7,16 @@ Stage 7 scope: configuration checks, database schema and migrations, deployment-
 startup checks (runtime code hash, forwarder wiring, relayer privileges, DB ↔ deployment binding),
 `GET /health`, `GET /config`, error handling, and the shared terms hashing module (`../shared/terms`).
 
+Stage 8 scope: accounts (email + password, bcrypt, JWT), role / wallet guards, in-memory request
+limits and wallet linking with an ERC-4361 (SIWE) signature.
+
 ## Setup
 
 ```bash
 cd backend
 npm ci                      # exact versions from package-lock.json
 cp .env.example .env        # local defaults; .env is Git-ignored
+# set JWT_SECRET in .env (random, >= 32 bytes; see the comment in .env.example)
 npx prisma generate         # Prisma client -> src/generated/prisma (Git-ignored)
 npm run db:deploy           # create data/local.db and apply migrations
 ```
@@ -41,6 +45,29 @@ curl localhost:4000/config
 - `/config` exposes only public settings: chain id, contract addresses and ABIs, the forwarder's
   EIP-712 domain and the signature validity. RPC URL, keys and database settings are never returned.
 
+## Accounts and wallet linking (stage 8)
+
+| API | Access | Result |
+|---|---|---|
+| `POST /auth/signup` `{email, password, role}` | public | 201 `{user}`; role `WORKER` or `EMPLOYER` only; no token |
+| `POST /auth/login` `{email, password}` | public | 200 `{token, tokenType: "Bearer", expiresAt, user}` |
+| `GET /auth/me` | `Authorization: Bearer <token>` | 200 `{user}` |
+| `POST /wallet/nonce` `{address}` | logged in, no wallet yet | 201 `{address, nonce, message, issuedAt, expiresAt}` |
+| `POST /wallet/link` `{nonce, signature}` | logged in, no wallet yet | 200 `{user}` with `walletAddress` |
+
+- Passwords: 15+ characters, at most 72 bytes in UTF-8 (longer input is refused, never truncated),
+  used exactly as typed; bcrypt cost 12. The hash is never returned.
+- Tokens: HS256 JWT (`sub`, `iat`, `exp`, `iss`, `aud`), valid `JWT_EXPIRES_IN` (2 h); the user is read
+  from the database on every request. No refresh tokens and no server-side revocation: a stolen token
+  stays valid until it expires; logging out means the frontend drops the token.
+- Wallet linking: the user signs the returned `message` with `personal_sign` (no transaction, no gas);
+  only EOA signatures are accepted. One wallet per account and one account per wallet, no change or
+  unlink. Every link attempt uses up its nonce, also a failed one.
+- Errors: 400 invalid input / nonce / signature, 401 not authenticated, 403 wrong role or no wallet,
+  409 conflicts (email taken, wallet already linked or taken), 429 request limit (`Retry-After`).
+- Request limits are kept in memory and reset when the server restarts. Client IPs are the TCP peer
+  address (`X-Forwarded-For` is not trusted).
+
 ## Tests
 
 ```bash
@@ -53,6 +80,7 @@ npm run typecheck
 - `npm test` uses `data/test.db` only (`scripts/test.mjs` sets it; the helpers refuse any other
   database). Setup is non-destructive (`prisma migrate deploy`); tests clear the test tables themselves.
 - The tests only read the chain; they do not deploy, move time or send transactions.
+- Test wallets and the test JWT secret are generated at run time; no key is written to a file.
 
 ## Configuration (`.env`)
 
@@ -66,3 +94,10 @@ npm run typecheck
 | `RELAYER_ACCOUNT_INDEX` | localhost only: unlocked Hardhat account used as relayer (default 19; no key stored) |
 | `RELAYER_PRIVATE_KEY` | sepolia only: dedicated gas-only wallet; public Hardhat keys are refused |
 | `SIGNATURE_TTL_SECONDS` | validity of a user's EIP-712 request, counted from the latest block time (600) |
+| `JWT_SECRET` | required, random, at least 32 bytes; `.env` only (never committed, never logged) |
+| `JWT_EXPIRES_IN` | access token validity, e.g. `2h` (default), `90m` |
+| `APP_ORIGIN` | frontend origin used in the wallet-link message (scheme://host[:port]) |
+| `WALLET_NONCE_TTL_SECONDS` | validity of a wallet-link nonce (300) |
+| `RATE_LIMIT_WINDOW_SECONDS` | window of the request limits below (900) |
+| `LOGIN_EMAIL_FAILURE_LIMIT` / `LOGIN_IP_LIMIT` | failed logins per email (10) / login requests per IP (50) |
+| `SIGNUP_IP_LIMIT` / `WALLET_NONCE_USER_LIMIT` | signups per IP (20) / nonce requests per user (20) |
