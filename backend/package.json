@@ -12,7 +12,8 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:generate": "prisma generate",
-    "test": "node scripts/test.mjs"
+    "test": "node scripts/test.mjs",
+    "test:chain": "node scripts/test-chain.mjs"
   },
   "dependencies": {
     "@prisma/adapter-better-sqlite3": "~7.10.1",
@@ -21,6 +22,7 @@
     "ethers": "^6.17.0",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
     "siwe": "^3.0.0",
     "zod": "^4.6.7"
   },
@@ -28,6 +30,7 @@
     "@types/bcrypt": "^6.0.0",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
     "@types/node": "^22.20.7",
     "prisma": "~7.10.1",
     "tsx": "^4.23.15",

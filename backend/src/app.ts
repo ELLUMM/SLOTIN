@@ -1,10 +1,19 @@
 /**
  * HTTP app: GET /health, GET /config, JSON 404 and error handling (stage 7); accounts and wallet
- * linking (stage 8). Feature routes (approvals, postings, relay, history ...) are added in later stages.
+ * linking (stage 8); workplace review, external career review and evidence files (stage 9). Feature
+ * routes (postings, relay, history ...) are added in later stages.
  */
 import express from "express";
 import type { DeploymentRecord } from "../../shared/deployment/verify.js";
 import { accountRoutes } from "./auth/routes.js";
+import { WindowCounter } from "./auth/rate-limit.js";
+import type { EmployerRoles } from "./chain/employer-roles.js";
+import { adminRoutes } from "./modules/admin/routes.js";
+import { careerRoutes } from "./modules/careers/routes.js";
+import type { ReviewDeps } from "./modules/common.js";
+import { workplaceRoutes } from "./modules/workplaces/routes.js";
+import type { EvidenceStore } from "./storage/evidence.js";
+import { fileRoutes } from "./storage/routes.js";
 import type { AuthConfig, ChainNetwork } from "./config/env.js";
 import type { Db } from "./db/client.js";
 import { getLatestBlockTime, type BlockSource } from "./chain/time.js";
@@ -20,6 +29,10 @@ export interface AppDeps {
   auth: AuthConfig;
   /** relayer address (cannot be linked as a user wallet) */
   relayerAddress: string;
+  /** on-chain admin() / isEmployer() reads (stage 9) */
+  roles: EmployerRoles;
+  /** private evidence storage (stage 9) */
+  store: EvidenceStore;
   /** server time in milliseconds (injected by tests) */
   now?: () => number;
   log?: (message: string, error: unknown) => void;
@@ -92,6 +105,20 @@ export function createApp(deps: AppDeps) {
       now,
     }),
   );
+
+  const review: ReviewDeps = {
+    db,
+    jwtSecret: auth.jwtSecret,
+    now,
+    roles: deps.roles,
+    store: deps.store,
+    uploadLimit: new WindowCounter(auth.rateLimit.uploadUser, auth.rateLimit.windowSeconds * 1000, now),
+    log: deps.log ?? ((m, e) => console.error(m, e)),
+  };
+  app.use(workplaceRoutes(review));
+  app.use(careerRoutes(review));
+  app.use(adminRoutes(review));
+  app.use(fileRoutes(review));
 
   app.use(notFound);
   app.use(errorHandler(deps.log ?? ((m, e) => console.error(m, e))));

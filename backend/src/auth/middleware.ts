@@ -4,7 +4,8 @@
  *                   so the current role and wallet state apply and deleted users are refused (401)
  *  requireRole      the user's role is one of the given roles (403)
  *  requireWallet    the user has linked a wallet (403)
- * requireApprovedEmployer (approved business + on-chain employer role) comes in stage 9.
+ * Workplace access (owner + approved workplace + on-chain employer role) is checked per workplace by
+ * requireApprovedWorkplace in modules/workplaces/service.ts (stage 9).
  */
 import type { NextFunction, Request, Response } from "express";
 import type { Db } from "../db/client.js";

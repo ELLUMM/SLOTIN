@@ -5,12 +5,13 @@
  */
 import type { Server } from "node:http";
 import { pathToFileURL } from "node:url";
-import { JsonRpcProvider } from "ethers";
+import { Contract, JsonRpcProvider } from "ethers";
 import { createApp } from "./app.js";
 import { type Env, loadEnv } from "./config/env.js";
 import { loadDeploymentRecord } from "./chain/deployment.js";
 import { runStartupChecks, type StartupReport } from "./chain/startup.js";
 import { createDb, type Db } from "./db/client.js";
+import { EvidenceStore } from "./storage/evidence.js";
 
 export interface Running {
   server: Server;
@@ -30,6 +31,7 @@ export async function startServer(env: Env, log: (line: string) => void = consol
     log(`Network ${env.network}, chainId ${record.chainId}, JobEscrow ${record.contracts.JobEscrow.address}`);
     log(`Relayer ${report.relayerAddress} (${env.relayer.kind}), database binding ${report.binding.status}`);
 
+    const escrow = new Contract(record.contracts.JobEscrow.address, record.contracts.JobEscrow.abi as never, provider);
     const app = createApp({
       network: env.network,
       record,
@@ -38,6 +40,11 @@ export async function startServer(env: Env, log: (line: string) => void = consol
       db,
       auth: env.auth,
       relayerAddress: report.relayerAddress,
+      roles: {
+        admin: () => escrow.getFunction("admin")() as Promise<string>,
+        isEmployer: (account) => escrow.getFunction("isEmployer")(account) as Promise<boolean>,
+      },
+      store: new EvidenceStore(env.storageDir),
     });
     const server = await new Promise<Server>((resolve, reject) => {
       const s = app.listen(env.port, () => resolve(s));

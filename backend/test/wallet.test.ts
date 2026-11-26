@@ -406,7 +406,7 @@ describe("wallet linking (ERC-4361 / EIP-191, EOA only)", () => {
       assert.equal((await linkWallet(boss, w)).status, 200);
       const escrow = new Contract(record.contracts.JobEscrow.address, record.contracts.JobEscrow.abi as never, provider);
       assert.equal(await escrow.isEmployer(w.address), false);
-      assert.equal(await db.employerVerification.count(), 0);
+      assert.equal(await db.workplaceSubmission.count(), 0); // no workplace approval either
       assert.equal((await db.user.findUniqueOrThrow({ where: { id: boss.id } })).role, "EMPLOYER");
     });
 

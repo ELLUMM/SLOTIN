@@ -1,10 +1,11 @@
-// SlotIn backend schema (stage 7; WalletNonce address/message added in stage 8). One SQLite file per network (local.db / sepolia.db / test.db).
+// SlotIn backend schema (stage 7; WalletNonce address/message added in stage 8; workplace submissions,
+// external career review and evidence files reworked in stage 9). One SQLite file per network (local.db / sepolia.db / test.db).
 //
 // Not stored here (read from the chain on request, DECISIONS.md §9-8): job status, wage payments,
 // disputes and settlements, SlotIn career counts and aggregates, two-way transaction history,
 // termsHash and workCategoryCode of a created job, or any cache of on-chain data.
-// Policies not decided yet are left for their stages (e.g. how external career months are counted,
-// which business details are collected): no columns are added for them here.
+// Not stored either: on-chain employer roles (isEmployer is read from the chain), any career credential
+// (a blockchain-based credential is designed after stage 9), personal data or evidence on-chain.
 
 generator client {
   provider = "prisma-client"
@@ -19,12 +20,6 @@ enum Role {
   WORKER
   EMPLOYER
   ADMIN
-}
-
-enum ReviewStatus {
-  PENDING
-  APPROVED
-  REJECTED
 }
 
 enum QualificationCombine {
@@ -52,15 +47,16 @@ model User {
   walletLinkedAt DateTime?
   createdAt      DateTime  @default(now())
 
-  walletNonces           WalletNonce[]
-  employerVerifications  EmployerVerification[] @relation("VerificationApplicant")
-  reviewedVerifications  EmployerVerification[] @relation("VerificationReviewer")
-  workplaces             Workplace[]            @relation("WorkplaceOwner")
-  reviewedWorkplaces     Workplace[]            @relation("WorkplaceReviewer")
-  externalCareers        ExternalCareer[]       @relation("CareerWorker")
-  reviewedCareers        ExternalCareer[]       @relation("CareerReviewer")
-  applications           Application[]
-  relayRequests          RelayRequest[]
+  walletNonces       WalletNonce[]
+  workplaces         Workplace[]           @relation("WorkplaceOwner")
+  reviewedWorkplaces WorkplaceSubmission[] @relation("WorkplaceReviewer")
+  revokedWorkplaces  WorkplaceSubmission[] @relation("WorkplaceRevoker")
+  externalCareers    ExternalCareer[]      @relation("CareerWorker")
+  reviewedCareers    ExternalCareer[]      @relation("CareerReviewer")
+  revokedCareers     ExternalCareer[]      @relation("CareerRevoker")
+  evidenceFiles      EvidenceFile[]        @relation("EvidenceOwner")
+  applications       Application[]
+  relayRequests      RelayRequest[]
 }
 
 /// One-time nonce for wallet linking (ERC-4361 / SIWE, stage 8). The server builds the whole message,
@@ -84,79 +80,143 @@ model WalletNonce {
   @@index([userId])
 }
 
-/// Business registration review. Which business details are collected is decided in stage 9.
-model EmployerVerification {
-  id           Int          @id @default(autoincrement())
-  userId       Int
-  /// path inside the private storage directory (never served publicly)
-  documentPath String
-  status       ReviewStatus @default(PENDING)
-  reviewedById Int?
-  reviewedAt   DateTime?
-  rejectReason String?
-  createdAt    DateTime     @default(now())
-
-  user       User  @relation("VerificationApplicant", fields: [userId], references: [id], onDelete: Cascade)
-  reviewedBy User? @relation("VerificationReviewer", fields: [reviewedById], references: [id])
-
-  @@index([userId])
-  @@index([status])
+/// Review state of a workplace submission (stage 9). A submission is never edited: changes, re-reviews and
+/// re-applications are new rows. Only an admin approves / rejects / revokes; the owner may cancel PENDING.
+enum WorkplaceSubmissionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  REVOKED
+  /// a newer submission of the same workplace was approved
+  SUPERSEDED
 }
 
-/// Workplace; its industry is reviewed by an admin and maps 1:1 to a work category code
-/// (1 cafe, 2 restaurant, 3 convenience store, 4 general retail, 5 other; validated by the API).
-model Workplace {
-  id                   Int          @id @default(autoincrement())
-  ownerId              Int
-  name                 String
-  address              String
-  workCategoryCode     Int
-  industryStatus       ReviewStatus @default(PENDING)
-  industryReviewedById Int?
-  industryReviewedAt   DateTime?
-  createdAt            DateTime     @default(now())
+/// Review state of an external career submission (stage 9). APPROVED only means "an admin reviewed the
+/// evidence and approved it"; it is not a final career certification (a blockchain-based credential is
+/// designed in a later stage).
+enum CareerStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  REVOKED
+}
 
-  owner              User         @relation("WorkplaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  industryReviewedBy User?        @relation("WorkplaceReviewer", fields: [industryReviewedById], references: [id])
+/// Workplace (stage 9): the stable id an employer's postings and screens refer to. Business verification
+/// and industry approval are one review per workplace; the reviewed details live in WorkplaceSubmission.
+/// The business registration number is fixed per workplace; an account has at most one workplace per
+/// number. No delete API (postings keep referring to it).
+model Workplace {
+  id                     Int      @id @default(autoincrement())
+  ownerId                Int
+  /// 10 digits, checksum validated (no authenticity lookup with the tax office)
+  businessNumber         String
+  /// the submission currently in effect (null = not approved)
+  approvedSubmissionId   Int?     @unique
+  /// = businessNumber while approved, else null: the unique key allows one approved workplace per number
+  approvedBusinessNumber String?  @unique
+  createdAt              DateTime @default(now())
+
+  owner              User                  @relation("WorkplaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  submissions        WorkplaceSubmission[] @relation("WorkplaceSubmissions")
+  approvedSubmission WorkplaceSubmission?  @relation("WorkplaceApproved", fields: [approvedSubmissionId], references: [id])
   postings           JobPosting[]
 
+  @@unique([ownerId, businessNumber])
   @@index([ownerId])
 }
 
-/// External (off-SlotIn) career, reviewed by an admin, in the same work category codes as jobs.
-/// How months are counted (beyond excluding overlaps in the same category) is decided in stage 9.
+/// One application for a workplace: business details, industry (= work category code 1 cafe,
+/// 2 restaurant, 3 convenience store, 4 general retail, 5 other) and one evidence file. Immutable
+/// except for the review fields.
+model WorkplaceSubmission {
+  id                 Int                       @id @default(autoincrement())
+  workplaceId        Int
+  /// = workplaceId while PENDING, else null: the unique key allows one pending submission per workplace
+  pendingWorkplaceId Int?                      @unique
+  name               String
+  address            String
+  workCategoryCode   Int
+  status             WorkplaceSubmissionStatus @default(PENDING)
+  reviewedById       Int?
+  reviewedAt         DateTime?
+  rejectReason       String?
+  revokedById        Int?
+  revokedAt          DateTime?
+  revokeReason       String?
+  cancelledAt        DateTime?
+  supersededAt       DateTime?
+  createdAt          DateTime                  @default(now())
+
+  workplace   Workplace      @relation("WorkplaceSubmissions", fields: [workplaceId], references: [id], onDelete: Cascade)
+  approvedFor Workplace?     @relation("WorkplaceApproved")
+  reviewedBy  User?          @relation("WorkplaceReviewer", fields: [reviewedById], references: [id])
+  revokedBy   User?          @relation("WorkplaceRevoker", fields: [revokedById], references: [id])
+  evidence    EvidenceFile[]
+
+  @@index([workplaceId])
+  @@index([status])
+}
+
+/// External (off-SlotIn) career submitted by a worker with 1-5 evidence files. Never edited (re-apply =
+/// new row). Months are counted from APPROVED rows only: per work category, overlapping days within the
+/// same business registration number count once, different numbers are summed (stage 9 policy).
 model ExternalCareer {
   id               Int          @id @default(autoincrement())
   workerId         Int
+  /// display only; the workplace is identified by businessNumber
   workplaceName    String
+  /// 10 digits, checksum validated; the admin checks it against the evidence
+  businessNumber   String
   workCategoryCode Int
-  startDate        DateTime
-  endDate          DateTime
-  status           ReviewStatus @default(PENDING)
+  /// calendar dates in Korea time, YYYY-MM-DD, both ends included
+  startDate        String
+  endDate          String
+  status           CareerStatus @default(PENDING)
   reviewedById     Int?
-  verifiedAt       DateTime?
+  reviewedAt       DateTime?
   rejectReason     String?
+  revokedById      Int?
+  revokedAt        DateTime?
+  revokeReason     String?
+  cancelledAt      DateTime?
   createdAt        DateTime     @default(now())
 
-  worker     User             @relation("CareerWorker", fields: [workerId], references: [id], onDelete: Cascade)
-  reviewedBy User?            @relation("CareerReviewer", fields: [reviewedById], references: [id])
-  documents  CareerDocument[]
+  worker     User           @relation("CareerWorker", fields: [workerId], references: [id], onDelete: Cascade)
+  reviewedBy User?          @relation("CareerReviewer", fields: [reviewedById], references: [id])
+  revokedBy  User?          @relation("CareerRevoker", fields: [revokedById], references: [id])
+  evidence   EvidenceFile[]
 
   @@index([workerId])
   @@index([status])
 }
 
-model CareerDocument {
-  id          Int      @id @default(autoincrement())
-  careerId    Int
-  /// path inside the private storage directory (never served publicly)
-  storagePath String
-  mimeType    String
-  createdAt   DateTime @default(now())
+/// Evidence file of exactly one workplace submission or one external career (a CHECK constraint in the
+/// migration enforces exactly one link). The original file name is not stored. deletedAt = logical
+/// deletion (access blocked); purgedAt = physical deletion confirmed. The row and its SHA-256 stay.
+model EvidenceFile {
+  id                    Int       @id @default(autoincrement())
+  ownerId               Int
+  workplaceSubmissionId Int?
+  careerId              Int?
+  /// random name inside STORAGE_DIR/evidence: 32 hex digits + .pdf / .jpg / .png
+  storageName           String    @unique
+  mimeType              String
+  sizeBytes             Int
+  sha256                String
+  deletedAt             DateTime?
+  purgedAt              DateTime?
+  createdAt             DateTime  @default(now())
 
-  career ExternalCareer @relation(fields: [careerId], references: [id], onDelete: Cascade)
+  owner               User                 @relation("EvidenceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  workplaceSubmission WorkplaceSubmission? @relation(fields: [workplaceSubmissionId], references: [id], onDelete: Cascade)
+  career              ExternalCareer?      @relation(fields: [careerId], references: [id], onDelete: Cascade)
 
+  @@index([ownerId])
+  @@index([workplaceSubmissionId])
   @@index([careerId])
+  @@index([deletedAt, purgedAt])
 }
 
 /// Job posting: the off-chain original of the work terms and its link to the on-chain job.
@@ -164,33 +224,33 @@ model CareerDocument {
 /// keep the terms and workplace details as they were when the posting was created. The on-chain
 /// termsHash and workCategoryCode are the reference values and are read from the chain.
 model JobPosting {
-  id                 Int                  @id @default(autoincrement())
-  workplaceId        Int
+  id                   Int                  @id @default(autoincrement())
+  workplaceId          Int
   /// draft on-chain values: wage in the token's smallest unit (decimal string), UTC Unix seconds
-  wage               String
-  workStart          BigInt
-  workEnd            BigInt
-  termsJson          String
-  termsSalt          String
-  termsSchemaVersion String
+  wage                 String
+  workStart            BigInt
+  workEnd              BigInt
+  termsJson            String
+  termsSalt            String
+  termsSchemaVersion   String
   // snapshot (as at creation)
-  title              String
-  workplaceName      String
-  workLocation       String
+  title                String
+  workplaceName        String
+  workLocation         String
   /// null = not entered (unspecified); 0 = no break
-  breakMinutes       Int?
-  duties             String?
-  externalMonthsMin  Int
-  slotinCountMin     Int
+  breakMinutes         Int?
+  duties               String?
+  externalMonthsMin    Int
+  slotinCountMin       Int
   qualificationCombine QualificationCombine
   recentWorkWithinDays Int?
   /// link to the on-chain job (set once at activation). An on-chain job id belongs to one posting only.
   /// The creating transaction is NOT unique: a forwarder executeBatch (callable by anyone) can create
   /// several jobs in one transaction, so a posting is identified by its JobCreated event / job id.
-  chainJobId         String?              @unique
-  createTxHash       String?
-  activatedAt        DateTime?
-  createdAt          DateTime             @default(now())
+  chainJobId           String?              @unique
+  createTxHash         String?
+  activatedAt          DateTime?
+  createdAt            DateTime             @default(now())
 
   workplace    Workplace     @relation(fields: [workplaceId], references: [id], onDelete: Restrict)
   applications Application[]

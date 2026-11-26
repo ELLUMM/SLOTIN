@@ -73,6 +73,9 @@ const schema = (publicAddresses: readonly string[]) => z
     LOGIN_IP_LIMIT: z.coerce.number().int().positive().default(50),
     SIGNUP_IP_LIMIT: z.coerce.number().int().positive().default(20),
     WALLET_NONCE_USER_LIMIT: z.coerce.number().int().positive().default(20),
+    // --- evidence files (stage 9) ---
+    STORAGE_DIR: z.string().min(1).default("storage"),
+    UPLOAD_USER_LIMIT: z.coerce.number().int().positive().default(20),
   })
   .superRefine((v, ctx) => {
     if (v.CHAIN_NETWORK === "localhost") {
@@ -119,6 +122,8 @@ export interface AuthConfig {
     signupIp: number;
     /** wallet nonce requests per user per window */
     walletNonceUser: number;
+    /** evidence upload requests per user per window (stage 9) */
+    uploadUser: number;
   };
 }
 
@@ -141,6 +146,8 @@ export interface Env {
   relayer: Relayer;
   signatureTtlSeconds: number;
   auth: AuthConfig;
+  /** absolute path of the private evidence storage directory (stage 9; never served statically) */
+  storageDir: string;
 }
 
 export class EnvError extends Error {
@@ -194,7 +201,9 @@ export function loadEnv(
         loginIp: v.LOGIN_IP_LIMIT,
         signupIp: v.SIGNUP_IP_LIMIT,
         walletNonceUser: v.WALLET_NONCE_USER_LIMIT,
+        uploadUser: v.UPLOAD_USER_LIMIT,
       },
     },
+    storageDir: path.resolve(BACKEND_ROOT, v.STORAGE_DIR),
   };
 }

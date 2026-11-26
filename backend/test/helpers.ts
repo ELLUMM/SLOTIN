@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { JsonRpcProvider } from "ethers";
@@ -7,7 +9,9 @@ import type { DeploymentRecord } from "../../shared/deployment/verify.ts";
 import { createApp } from "../src/app.ts";
 import { loadDeploymentRecord } from "../src/chain/deployment.ts";
 import { BACKEND_ROOT, type Env, loadEnv, PUBLIC_HARDHAT_ADDRESSES, resolveSqliteUrl } from "../src/config/env.js";
+import type { EmployerRoles } from "../src/chain/employer-roles.js";
 import { createDb, type Db } from "../src/db/client.js";
+import { EvidenceStore } from "../src/storage/evidence.js";
 
 /** The only database tests may write to or clear: backend/data/test.db. */
 export const TEST_DATABASE_FILE = path.join(BACKEND_ROOT, "data", "test.db");
@@ -64,10 +68,11 @@ export async function emptyTestDb(url: string = TEST_DATABASE_URL): Promise<Db> 
   await db.relayRequest.deleteMany();
   await db.application.deleteMany();
   await db.jobPosting.deleteMany();
-  await db.careerDocument.deleteMany();
+  await db.evidenceFile.deleteMany();
   await db.externalCareer.deleteMany();
+  await db.workplace.updateMany({ data: { approvedSubmissionId: null, approvedBusinessNumber: null } });
+  await db.workplaceSubmission.deleteMany();
   await db.workplace.deleteMany();
-  await db.employerVerification.deleteMany();
   await db.walletNonce.deleteMany();
   await db.user.deleteMany();
   await db.deploymentBinding.deleteMany();
@@ -80,8 +85,46 @@ export async function emptyTestDb(url: string = TEST_DATABASE_URL): Promise<Db> 
 /** JSON response bodies are checked field by field in the tests. */
 export type Json = any;
 
+/** On-chain role reads for tests without a chain: every read fails (-> 503 CHAIN_UNAVAILABLE). */
+export const unavailableRoles: EmployerRoles = {
+  admin: () => Promise.reject(new Error("no chain in this test")),
+  isEmployer: () => Promise.reject(new Error("no chain in this test")),
+};
+
+/** Controllable fake of the on-chain roles: `admin` and the set of employer addresses (any case). */
+export interface FakeRoles {
+  admin: string;
+  available: boolean;
+  grant(address: string): void;
+  revoke(address: string): void;
+  roles: EmployerRoles;
+}
+
+export function fakeRoles(admin: string, employers: string[] = []): FakeRoles {
+  const set = new Set(employers.map((a) => a.toLowerCase()));
+  const state: FakeRoles = {
+    admin,
+    available: true,
+    grant: (a) => void set.add(a.toLowerCase()),
+    revoke: (a) => void set.delete(a.toLowerCase()),
+    roles: {
+      admin: async () => {
+        if (!state.available) throw new Error("node down");
+        return state.admin;
+      },
+      isEmployer: async (a) => {
+        if (!state.available) throw new Error("node down");
+        return set.has(a.toLowerCase());
+      },
+    },
+  };
+  return state;
+}
+
 export interface TestApi {
   base: string;
+  /** private evidence storage of this app (a fresh temporary directory, removed on close) */
+  store: EvidenceStore;
   /** server clock in ms used by the app; tests move it forward */
   clock: { now: number };
   request(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Json; headers: Headers }>;
@@ -94,11 +137,13 @@ export interface TestApi {
  */
 export async function startTestApi(
   db: Db,
-  opts: { env?: Env; record?: DeploymentRecord; relayerAddress?: string } = {},
+  opts: { env?: Env; record?: DeploymentRecord; relayerAddress?: string; roles?: EmployerRoles; log?: (m: string, d: unknown) => void } = {},
 ): Promise<TestApi> {
   const env = opts.env ?? localEnv();
   const record = opts.record ?? (await loadDeploymentRecord(env.deploymentFile));
   const clock = { now: Date.now() };
+  const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), "slotin-evidence-test-"));
+  const store = new EvidenceStore(storageRoot);
   const app = createApp({
     network: "localhost",
     record,
@@ -107,14 +152,17 @@ export async function startTestApi(
     db,
     auth: env.auth,
     relayerAddress: opts.relayerAddress ?? PUBLIC_HARDHAT_ADDRESSES[19],
+    roles: opts.roles ?? unavailableRoles,
+    store,
     now: () => clock.now,
-    log: () => {},
+    log: opts.log ?? (() => {}),
   });
   const server = app.listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     base,
+    store,
     clock,
     async request(method, path, body, headers = {}) {
       const res = await fetch(`${base}${path}`, {
@@ -125,7 +173,10 @@ export async function startTestApi(
       const text = await res.text();
       return { status: res.status, body: text === "" ? null : JSON.parse(text), headers: res.headers };
     },
-    close: () => new Promise<void>((r) => server.close(() => r())),
+    async close() {
+      await new Promise<void>((r) => server.close(() => r()));
+      await fs.rm(storageRoot, { recursive: true, force: true });
+    },
   };
 }
 

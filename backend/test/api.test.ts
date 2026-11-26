@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import express from "express";
 import type { JsonRpcProvider } from "ethers";
@@ -7,7 +9,8 @@ import { createApp } from "../src/app.ts";
 import { type DeploymentRecord, loadDeploymentRecord } from "../src/chain/deployment.ts";
 import { createDb, type Db } from "../src/db/client.ts";
 import { AppError, errorHandler } from "../src/http/errors.ts";
-import { localEnv, requireLocalNode, TEST_DATABASE_URL } from "./helpers.ts";
+import { EvidenceStore } from "../src/storage/evidence.ts";
+import { localEnv, requireLocalNode, TEST_DATABASE_URL, unavailableRoles } from "./helpers.ts";
 
 // JSON response bodies are checked field by field in the tests
 type Json = any;
@@ -26,14 +29,22 @@ describe("HTTP API: /health, /config, errors", () => {
   let record: DeploymentRecord;
   let api: Awaited<ReturnType<typeof serve>>;
   let db: Db;
-  let common: { db: Db; auth: typeof env.auth; relayerAddress: string; signatureTtlSeconds: number; log: () => void };
+  let common: Omit<Parameters<typeof createApp>[0], "network" | "record" | "provider">;
 
   before(async () => {
     provider = await requireLocalNode();
     record = await loadDeploymentRecord(env.deploymentFile);
     db = createDb(TEST_DATABASE_URL);
     const accounts: string[] = await provider.send("eth_accounts", []);
-    common = { db, auth: env.auth, relayerAddress: accounts[19], signatureTtlSeconds: 600, log: () => {} };
+    common = {
+      db,
+      auth: env.auth,
+      relayerAddress: accounts[19],
+      signatureTtlSeconds: 600,
+      log: () => {},
+      roles: unavailableRoles,
+      store: new EvidenceStore(path.join(os.tmpdir(), "slotin-api-test-unused")),
+    };
     api = await serve(createApp({ network: "localhost", record, provider, ...common }));
   });
   after(async () => {

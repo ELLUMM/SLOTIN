@@ -70,6 +70,45 @@ curl localhost:4000/config
 - Request limits are kept in memory and reset when the server restarts. Client IPs are the TCP peer
   address (`X-Forwarded-For` is not trusted).
 
+## Workplaces, external careers and evidence (stage 9)
+
+| API | Access | Result |
+|---|---|---|
+| `POST /workplaces` (multipart: `name`, `businessNumber`, `address`, `workCategoryCode`, `document`) | EMPLOYER + wallet | 201 new workplace with a PENDING submission |
+| `GET /workplaces`, `GET /workplaces/:id` | owner (`:id` also admins) | workplaces with `status`, `approved` (details in effect), `pending`, history |
+| `POST /workplaces/:id/submissions` (multipart, same fields without `businessNumber`) | owner | re-review / re-application (one PENDING at a time) |
+| `POST /workplaces/:id/submissions/:sid/cancel` | owner | cancel a PENDING submission |
+| `GET /admin/workplace-submissions?status=` | ADMIN | review queue (default `PENDING`, or `ALL`) |
+| `POST /admin/workplace-submissions/:id/approve` · `/reject {reason}` | ADMIN, linked wallet = on-chain `admin()` | decision + `employerRole` (`GRANT_EMPLOYER` needed?) |
+| `POST /admin/workplaces/:id/revoke {reason}` | ADMIN, linked wallet = on-chain `admin()` | revocation + `employerRole` (`REVOKE_EMPLOYER` needed?) |
+| `GET /admin/employer-permissions` | ADMIN | DB approvals vs on-chain `isEmployer`, admin wallet check |
+| `POST /careers` (multipart: `workplaceName`, `businessNumber`, `workCategoryCode`, `startDate`, `endDate`, `documents` ×1–5) | WORKER + wallet | 201 PENDING external career |
+| `GET /careers`, `GET /careers/summary` | the worker | own submissions; months and days per category (APPROVED only) |
+| `POST /careers/:id/cancel` | the worker | cancel a PENDING submission |
+| `GET /admin/careers?status=`, `POST /admin/careers/:id/approve {confirmDistinctCategory?}` · `/reject {reason}` · `/revoke {reason}` | ADMIN | review |
+| `GET /files/:id` | submitter or ADMIN (others 404) | evidence download (`attachment`, `nosniff`, `no-store`); 410 after deletion |
+
+- One review per workplace (business details + industry = work category 1–5 + one evidence file).
+  Submissions are never edited; admins approve or reject only. A re-review keeps the approved details in
+  effect until the new submission is approved (the old one becomes SUPERSEDED).
+- One workplace per account and business number (fixed), one PENDING submission per workplace, one
+  approved workplace per business number: enforced by unique keys and CHECK constraints.
+- The backend never sends `grantEmployer` / `revokeEmployer`. After the first approved workplace of an
+  employer the admin sends `grantEmployer`, after the last revocation `revokeEmployer`, with their own
+  wallet; re-check `GET /admin/employer-permissions` right before. The role is read, never stored.
+- External career months: APPROVED only, per work category, overlapping days within the same business
+  number counted once, different numbers summed, both ends included (KST dates), `floor(days / 30)`.
+  APPROVED means "evidence reviewed and approved by an admin", not a certified career.
+- Business numbers: format and check digit only. No authenticity lookup with the tax office; careers are
+  told apart by the business number. Use fictitious numbers and documents for demos.
+- Evidence: PDF / JPG / PNG by magic bytes (this identifies the format only; it does not prove the file
+  is safe or genuine), 10 MB per file, 30 MB per request, random names (original names not stored),
+  SHA-256 recorded. Stored under `STORAGE_DIR` (git-ignored, never on-chain). Cancel / reject / revoke /
+  supersede deletes the original: `deletedAt` blocks access at once, `purgedAt` records the physical
+  deletion. A failed unlink is logged with the file id and storage name; files to remove by hand:
+  `select id, storageName from EvidenceFile where deletedAt is not null and purgedAt is null;`
+- Upload requests are limited per user (`UPLOAD_USER_LIMIT` per `RATE_LIMIT_WINDOW_SECONDS`).
+
 ## Tests
 
 ```bash
@@ -83,6 +122,10 @@ npm run typecheck
   database). Setup is non-destructive (`prisma migrate deploy`); tests clear the test tables themselves.
 - The tests only read the chain; they do not deploy, move time or send transactions.
 - Test wallets and the test JWT secret are generated at run time; no key is written to a file.
+- Evidence uploads in tests go to a fresh temporary directory per test app (never `storage/`).
+- `npm run test:chain` (stage 9) starts its own Hardhat node on port 8546, deploys fresh contracts from the
+  compiled artifacts, sends real `grantEmployer` / `revokeEmployer` from an unlocked test-node account,
+  and stops the node. It never uses the development node (8545), its deployment record or `data/local.db`.
 
 ## Configuration (`.env`)
 
@@ -103,3 +146,5 @@ npm run typecheck
 | `RATE_LIMIT_WINDOW_SECONDS` | window of the request limits below (900) |
 | `LOGIN_EMAIL_FAILURE_LIMIT` / `LOGIN_IP_LIMIT` | failed logins per email (10) / login requests per IP (50) |
 | `SIGNUP_IP_LIMIT` / `WALLET_NONCE_USER_LIMIT` | signups per IP (20) / nonce requests per user (20) |
+| `STORAGE_DIR` | private evidence directory (default `storage`, relative to `backend/`; git-ignored) |
+| `UPLOAD_USER_LIMIT` | evidence upload requests per user per window (20) |
