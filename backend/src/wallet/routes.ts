@@ -8,7 +8,11 @@
  * message, valid for WALLET_NONCE_TTL_SECONDS of server time. Issuing a new nonce marks the user's unused
  * nonces as used (in the same transaction). A link attempt consumes the nonce with a conditional update
  * of the user's own unused, unexpired nonce, committed on its own before the signature is checked, so a
- * failed check cannot roll the consumption back and nobody can consume another user's nonce.
+ * failed check cannot roll the consumption back and nobody can consume another user's nonce. The
+ * consumption is the decision point: a request that consumed its nonce before a new one was issued may
+ * still complete. Linking marks all of the user's remaining unused nonces as used in the same
+ * transaction, and issuing re-checks inside its transaction that the account has no wallet yet, so no
+ * usable nonce remains once a wallet is linked.
  */
 import { randomBytes } from "node:crypto";
 import { Router } from "express";
@@ -30,6 +34,12 @@ export interface WalletDeps {
   walletNonceTtlSeconds: number;
   rateLimit: { windowSeconds: number; walletNonceUser: number };
   now: () => number;
+  /**
+   * Test-only pause points to force request interleavings (never set by createApp):
+   * beforeIssue runs after authentication, before the issuing transaction; afterConsume runs right
+   * after a link request consumed its nonce, before the signature check.
+   */
+  testHooks?: { beforeIssue?: () => Promise<void>; afterConsume?: () => Promise<void> };
 }
 
 const nonceBody = z.object({
@@ -64,7 +74,11 @@ export function walletRoutes(deps: WalletDeps) {
     const expiresAt = new Date(issuedAt.getTime() + deps.walletNonceTtlSeconds * 1000);
     const nonce = randomBytes(16).toString("hex");
     const message = buildLinkMessage({ appOrigin: deps.appOrigin, chainId: deps.chainId, userId: user.id, address, nonce, issuedAt, expiresAt });
+    await deps.testHooks?.beforeIssue?.();
     await deps.db.$transaction(async (tx) => {
+      // re-read inside the transaction: a link may have completed after requireAuth loaded the user
+      const fresh = await tx.user.findUnique({ where: { id: user.id }, select: { walletAddress: true } });
+      if (fresh === null || fresh.walletAddress !== null) throw alreadyLinked();
       await tx.walletNonce.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: issuedAt } });
       await tx.walletNonce.create({ data: { userId: user.id, address, message, nonce, expiresAt } });
     });
@@ -84,6 +98,7 @@ export function walletRoutes(deps: WalletDeps) {
       data: { usedAt: now },
     });
     if (consumed.count !== 1) throw new AppError(400, "INVALID_NONCE", "The nonce is unknown, expired or already used");
+    await deps.testHooks?.afterConsume?.();
     const stored = await deps.db.walletNonce.findUniqueOrThrow({ where: { nonce } });
 
     const parsedSignature = linkSignature.safeParse(req.body);
@@ -97,12 +112,16 @@ export function walletRoutes(deps: WalletDeps) {
     if (owner !== null && owner.id !== user.id) throw walletTaken();
 
     try {
-      // conditional: only an account that has no wallet yet (concurrent links of one account)
-      const linked = await deps.db.user.updateMany({
-        where: { id: user.id, walletAddress: null },
-        data: { walletAddress: address, walletLinkedAt: now },
+      await deps.db.$transaction(async (tx) => {
+        // conditional: only an account that has no wallet yet (concurrent links of one account)
+        const linked = await tx.user.updateMany({
+          where: { id: user.id, walletAddress: null },
+          data: { walletAddress: address, walletLinkedAt: now },
+        });
+        if (linked.count !== 1) throw alreadyLinked();
+        // nonces issued while this request was being checked can no longer be used
+        await tx.walletNonce.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: now } });
       });
-      if (linked.count !== 1) throw alreadyLinked();
     } catch (e) {
       if (isUniqueViolation(e)) throw walletTaken(); // the same wallet linked concurrently by another account
       throw e;

@@ -363,8 +363,15 @@ describe("wallet linking (ERC-4361 / EIP-191, EOA only)", () => {
       const n1 = await insertNonce(a.id, w1.address);
       const n2 = await insertNonce(a.id, w2.address);
       const results = await Promise.all([link(a, n1.nonce, await w1.signMessage(n1.message)), link(a, n2.nonce, await w2.signMessage(n2.message))]);
-      assert.deepEqual(statusesOf(results), [200, 409]);
-      assert.equal(results.find((r) => r.status === 409)!.body.error.code, "WALLET_ALREADY_LINKED");
+      assert.equal(results.filter((r) => r.status === 200).length, 1);
+      // the loser either finds the account linked (409) or its nonce already invalidated by the winner (400)
+      const loser = results.find((r) => r.status !== 200)!;
+      assert.ok(
+        (loser.status === 409 && loser.body.error.code === "WALLET_ALREADY_LINKED") ||
+          (loser.status === 400 && loser.body.error.code === "INVALID_NONCE"),
+        JSON.stringify(loser.body),
+      );
+      assert.equal(await db.walletNonce.count({ where: { userId: a.id, usedAt: null } }), 0);
       const winner = results.find((r) => r.status === 200)!.body.user.walletAddress;
       assert.equal((await db.user.findUniqueOrThrow({ where: { id: a.id } })).walletAddress, winner);
     });

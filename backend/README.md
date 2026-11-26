@@ -65,6 +65,8 @@ curl localhost:4000/config
   unlink. Every link attempt uses up its nonce, also a failed one.
 - Errors: 400 invalid input / nonce / signature, 401 not authenticated, 403 wrong role or no wallet,
   409 conflicts (email taken, wallet already linked or taken), 429 request limit (`Retry-After`).
+- A login attempt counts against the per-email failure limit while it is being checked and is taken
+  back if it succeeds, so concurrent attempts cannot exceed the limit.
 - Request limits are kept in memory and reset when the server restarts. Client IPs are the TCP peer
   address (`X-Forwarded-For` is not trusted).
 

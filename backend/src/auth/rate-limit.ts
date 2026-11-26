@@ -45,6 +45,27 @@ export class WindowCounter {
     else w.count++;
   }
 
+  /**
+   * Checks and counts in one synchronous step (no await in between), so concurrent requests cannot all
+   * pass the check before any of them is counted. Returns the seconds to wait (0 = counted) and a
+   * release() that takes the event back, only within the same window (used for successful logins).
+   */
+  acquire(key: string): { wait: number; release(): void } {
+    const wait = this.blockedFor(key);
+    if (wait > 0) return { wait, release: () => {} };
+    this.record(key);
+    const w = this.windows.get(key)!;
+    let released = false;
+    return {
+      wait: 0,
+      release: () => {
+        if (released || this.windows.get(key) !== w || w.resetAt <= this.now()) return;
+        released = true;
+        w.count--;
+      },
+    };
+  }
+
   /** Counts one event; returns the seconds to wait when the limit was already reached (not counted then). */
   hit(key: string): number {
     const wait = this.blockedFor(key);

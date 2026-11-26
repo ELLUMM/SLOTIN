@@ -294,6 +294,26 @@ describe("auth: in-memory rate limits", () => {
     assert.equal((await login(api, "user@example.com")).status, 200);
   });
 
+  it("concurrent failed logins cannot exceed the email limit (check and count are one step)", async () => {
+    db = await emptyTestDb();
+    api = await startTestApi(db, { env: localEnv({ LOGIN_IP_LIMIT: "1000" }) });
+    await signup(api, "victim@example.com");
+    const results = await Promise.all(Array.from({ length: 25 }, () => login(api, "victim@example.com", "wrong password 123")));
+    const count = (s: number) => results.filter((r) => r.status === s).length;
+    assert.equal(count(401), 10, `401 x${count(401)}, 429 x${count(429)}`);
+    assert.equal(count(429), 15);
+    assert.equal((await login(api, "victim@example.com")).status, 429); // right password: still limited
+  });
+
+  it("successful logins do not use up the email limit; failures are still counted", async () => {
+    db = await emptyTestDb();
+    api = await startTestApi(db, { env: localEnv({ LOGIN_EMAIL_FAILURE_LIMIT: "3", LOGIN_IP_LIMIT: "1000" }) });
+    await signup(api, "user@example.com");
+    for (let i = 0; i < 5; i++) assert.equal((await login(api, "user@example.com")).status, 200);
+    for (let i = 0; i < 3; i++) assert.equal((await login(api, "user@example.com", "wrong password 123")).status, 401);
+    assert.equal((await login(api, "user@example.com")).status, 429);
+  });
+
   it("the two limits are independent: the email limit applies even while the IP is under its limit", async () => {
     db = await emptyTestDb();
     api = await startTestApi(db, { env: localEnv({ LOGIN_EMAIL_FAILURE_LIMIT: "2", LOGIN_IP_LIMIT: "100" }) });
@@ -324,6 +344,23 @@ describe("auth: in-memory rate limits", () => {
     assert.equal(counter.hit("fresh"), 0);
     assert.equal(counter.hit("fresh"), 0);
     assert.equal(counter.hit("fresh"), 1); // 4th event in the window
+  });
+
+  it("acquire() counts at once; release() takes back only its own event and never touches a later window", () => {
+    let t = 0;
+    const counter = new WindowCounter(2, 1000, () => t);
+    const first = counter.acquire("k");
+    const second = counter.acquire("k");
+    assert.equal(counter.acquire("k").wait, 1); // both slots taken while the first two are in progress
+    first.release();
+    first.release(); // a second release has no effect
+    assert.equal(counter.blockedFor("k"), 0);
+    t = 1000; // window over; a new window starts
+    const next = counter.acquire("k");
+    assert.equal(next.wait, 0);
+    second.release(); // from the old window: must not free a slot of the new one
+    assert.equal(counter.acquire("k").wait, 0);
+    assert.equal(counter.acquire("k").wait, 1);
   });
 });
 

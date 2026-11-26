@@ -7,7 +7,8 @@
  *    but gets no employer rights, on-chain or off-chain, by signing up
  *  - signup issues no token: the user logs in separately. No password reset.
  *  - login: the same 401 for an unknown email and a wrong password (dummy bcrypt comparison for unknown
- *    emails); in-memory limits per email (failed logins) and per client IP (all login requests) -> 429
+ *    emails); in-memory limits per email (failed logins; an attempt in progress counts until it
+ *    succeeds) and per client IP (all login requests) -> 429
  */
 import { type Request, type Response, Router } from "express";
 import { z } from "zod";
@@ -97,15 +98,15 @@ export function accountRoutes(deps: AccountDeps) {
     const parsed = loginBody.safeParse(req.body);
     if (!parsed.success) throw invalidBody(parsed.error);
     const { email, password } = parsed.data;
-    const emailWait = limits.loginEmail.blockedFor(email);
-    if (emailWait > 0) rateLimited(res, emailWait);
+    // the attempt is counted as a failure before the (slow) password check and taken back on success,
+    // so concurrent attempts cannot all pass the check before the failures are counted
+    const attempt = limits.loginEmail.acquire(email);
+    if (attempt.wait > 0) rateLimited(res, attempt.wait);
 
     const user = await deps.db.user.findUnique({ where: { email } });
     const ok = await verifyPassword(password, user?.passwordHash ?? null);
-    if (!ok || user === null) {
-      limits.loginEmail.record(email);
-      throw new AppError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
-    }
+    if (!ok || user === null) throw new AppError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
+    attempt.release();
     const { token, expiresAt } = issueToken(
       user.id,
       { secret: deps.jwtSecret, expiresInSeconds: deps.jwtExpiresInSeconds },
