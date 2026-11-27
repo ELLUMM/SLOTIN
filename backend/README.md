@@ -82,10 +82,9 @@ curl localhost:4000/config
 | `POST /admin/workplace-submissions/:id/approve` · `/reject {reason}` | ADMIN, linked wallet = on-chain `admin()` | decision + `employerRole` (`GRANT_EMPLOYER` needed?) |
 | `POST /admin/workplaces/:id/revoke {reason}` | ADMIN, linked wallet = on-chain `admin()` | revocation + `employerRole` (`REVOKE_EMPLOYER` needed?) |
 | `GET /admin/employer-permissions` | ADMIN | DB approvals vs on-chain `isEmployer`, admin wallet check |
-| `POST /careers` (multipart: `workplaceName`, `businessNumber`, `workCategoryCode`, `startDate`, `endDate`, `documents` ×1–5) | WORKER + wallet | 201 PENDING external career |
-| `GET /careers`, `GET /careers/summary` | the worker | own submissions; months and days per category (APPROVED only) |
-| `POST /careers/:id/cancel` | the worker | cancel a PENDING submission |
-| `GET /admin/careers?status=`, `POST /admin/careers/:id/approve {confirmDistinctCategory?}` · `/reject {reason}` · `/revoke {reason}` | ADMIN | review |
+| `PUT/GET /encryption-key`, `POST/GET /career-applications`, `POST /credentials/issuances/:id/consent`, `GET /credentials/revocations` | WORKER + wallet | career credential (stage 9 `/careers` removed; see `src/modules/credentials/*`) |
+| `/admin/career-applications…`, `/admin/credentials/issuances…`, `/admin/credentials/revocations…` | ADMIN | review, issuance, revocation with off-chain reason |
+| `/postings…`, `/applications`, `/employer/postings` | see `src/modules/postings/routes.ts` | postings, applications, hiring check (MVP M3) |
 | `GET /files/:id` | submitter or ADMIN (others 404) | evidence download (`attachment`, `nosniff`, `no-store`); 410 after deletion |
 
 - One review per workplace (business details + industry = work category 1–5 + one evidence file).
@@ -108,6 +107,21 @@ curl localhost:4000/config
   deletion. A failed unlink is logged with the file id and storage name; files to remove by hand:
   `select id, storageName from EvidenceFile where deletedAt is not null and purgedAt is null;`
 - Upload requests are limited per user (`UPLOAD_USER_LIMIT` per `RATE_LIMIT_WINDOW_SECONDS`).
+
+## Trade history, internal career and certificates (IMPLEMENTATION_PLAN B)
+
+Read from the chain on request at one fixed block (events, `getJob`, forwarder domain); nothing is stored.
+
+| Route | Who | Content |
+|---|---|---|
+| `GET /jobs/:jobId/timeline` | the employer and the hired worker | every JobEscrow event with actor, requester (signer) and submitter, linked offers / cancellations / settlements, terms integrity, deposit and payout |
+| `GET /jobs/:jobId/certificate.pdf` | the same | work trade certificate (generated on request, not stored) |
+| `GET /workers/:id/history` | the worker (detail); employers the worker applied to (aggregates) | internal SlotIn career (on-chain values, integrity-checked) and trade statistics |
+| `GET /employers/:id/history` | any signed-in user (aggregates); the employer (own recent jobs) | trade statistics |
+| `GET /career/summary` | the worker | external CareerSBT and internal SlotIn career at one block, kept apart |
+| `GET /postings/eligibility`, `GET /postings/:id/eligibility` | the worker | own hiring-condition judgment (QUALIFIED / NOT_QUALIFIED / UNVERIFIABLE; aggregates and basis block only) |
+
+The certificate font is Noto Sans KR (SIL Open Font License 1.1, `assets/fonts/LICENSE-NotoSansKR.txt`).
 
 ## Tests
 
@@ -139,6 +153,7 @@ npm run typecheck
 | `RELAYER_ACCOUNT_INDEX` | localhost only: unlocked Hardhat account used as relayer (default 19; no key stored) |
 | `RELAYER_PRIVATE_KEY` | sepolia only: dedicated gas-only wallet; public Hardhat keys are refused |
 | `SIGNATURE_TTL_SECONDS` | validity of a user's EIP-712 request, counted from the latest block time (600) |
+| `LOG_CHUNK_BLOCKS` | trade history: `eth_getLogs` block range per request, 0 = no limit (default localhost 0, sepolia 2000) |
 | `JWT_SECRET` | required, random, at least 32 bytes; `.env` only (never committed, never logged) |
 | `JWT_EXPIRES_IN` | access token validity, e.g. `2h` (default), `90m` |
 | `APP_ORIGIN` | frontend origin used in the wallet-link message (scheme://host[:port]) |

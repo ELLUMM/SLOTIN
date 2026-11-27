@@ -1,0 +1,465 @@
+{
+  "note": "Expected canonical JSON and credentialHash computed independently with Python (json, unicodedata) and OpenSSL KECCAK-256; see DECISIONS.md §15.4.",
+  "vectors": [
+    {
+      "name": "base",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"3\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0xe96e31a1112f3ba427cad2b6dc14428ca2e7219090dcf9525e1c7848377f59b5",
+      "months": [
+        2,
+        0,
+        3,
+        0,
+        0
+      ],
+      "packedMonths": "12884901890"
+    },
+    {
+      "name": "input-forms",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FBDB2315678AFECB367F032D93F642F64180AA3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동  ",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "1111111119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-12",
+              "2025-08",
+              "2025-09",
+              "2025-08"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"3\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0xe96e31a1112f3ba427cad2b6dc14428ca2e7219090dcf9525e1c7848377f59b5",
+      "months": [
+        2,
+        0,
+        3,
+        0,
+        0
+      ],
+      "packedMonths": "12884901890",
+      "sameHashAs": "base"
+    },
+    {
+      "name": "same-workplace-dedupe",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          },
+          {
+            "workplaceName": "가상 편의점 데모점 2호",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "verifiedMonths": [
+              "2025-09",
+              "2026-01"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"},\"3\":{\"businessNumber\":\"1111111119\",\"verifiedMonths\":\"2025-09,2026-01\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점 2호\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"4\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0xfc4b951efb9216c0960306ae267e16fb3448f8473704579a26cf5aa1f9c05c8f",
+      "months": [
+        2,
+        0,
+        4,
+        0,
+        0
+      ],
+      "packedMonths": "17179869186"
+    },
+    {
+      "name": "other-workplace-counts",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          },
+          {
+            "workplaceName": "다른 가상 편의점",
+            "businessNumber": "999-99-99997",
+            "workCategoryCode": 3,
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"},\"3\":{\"businessNumber\":\"9999999997\",\"verifiedMonths\":\"2025-08,2025-09\",\"workCategoryCode\":\"3\",\"workplaceName\":\"다른 가상 편의점\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"5\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0xf577af016eeb083fd18de6e5ccb189779507f2ba365eacd10a2d1cb99431103b",
+      "months": [
+        2,
+        0,
+        5,
+        0,
+        0
+      ],
+      "packedMonths": "21474836482"
+    },
+    {
+      "name": "name-key-dedupe",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "jobTitle": "바리스타",
+            "verifiedMonths": [
+              "2024-04",
+              "2024-05"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"},\"3\":{\"jobTitle\":\"바리스타\",\"verifiedMonths\":\"2024-04,2024-05\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"3\",\"2\":\"0\",\"3\":\"3\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0x08c7673ccd0be3cce109396c4b89e7f28cd8e62953c8ebd425693860e28b4b02",
+      "months": [
+        3,
+        0,
+        3,
+        0,
+        0
+      ],
+      "packedMonths": "12884901891"
+    },
+    {
+      "name": "same-workplace-two-categories",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 4,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          },
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "verifiedMonths": [
+              "2025-08"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08\",\"workCategoryCode\":\"4\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"},\"3\":{\"businessNumber\":\"1111111119\",\"verifiedMonths\":\"2025-08\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"1\",\"4\":\"1\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0x26f12553af40e0010362d32bf5627d7f7e2ef604179983fcd6d11db39f6cb2f3",
+      "months": [
+        2,
+        0,
+        1,
+        1,
+        0
+      ],
+      "packedMonths": "281479271677954"
+    },
+    {
+      "name": "salt-change",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x2222222222222222222222222222222222222222222222222222222222222222\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"3\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0x365da2ac78c9440842e16b5320830a755b4a7ab99e5050fa1bd0a3d552f67521",
+      "months": [
+        2,
+        0,
+        3,
+        0,
+        0
+      ],
+      "packedMonths": "12884901890",
+      "differentHashFrom": "base"
+    },
+    {
+      "name": "version-change",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 2,
+        "subjectName": "홍길동",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"홍길동\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"3\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"2\"}",
+      "credentialHash": "0x2edf6bc1992ad734b30d54f6b2810d8cda3f97f33ad11edd21ea11f2a8f651b3",
+      "months": [
+        2,
+        0,
+        3,
+        0,
+        0
+      ],
+      "packedMonths": "12884901890",
+      "differentHashFrom": "base"
+    },
+    {
+      "name": "escapes-emoji",
+      "input": {
+        "chainId": 31337,
+        "contract": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "version": 1,
+        "subjectName": "\"따옴표\\ 이름 😀",
+        "careers": [
+          {
+            "workplaceName": "가상 편의점 데모점",
+            "businessNumber": "111-11-11119",
+            "workCategoryCode": 3,
+            "jobTitle": "판매 종사자",
+            "verifiedMonths": [
+              "2025-08",
+              "2025-09",
+              "2025-12"
+            ]
+          },
+          {
+            "workplaceName": "가상 카페",
+            "workCategoryCode": 1,
+            "verifiedMonths": [
+              "2024-03",
+              "2024-04"
+            ]
+          }
+        ],
+        "evidence": {
+          "cid": "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+          "sha256": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "reviewedAt": "2026-11-27T05:30:00.000Z",
+        "salt": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "canonical": "{\"aggregation\":\"verified-months-v1\",\"careers\":{\"1\":{\"businessNumber\":\"1111111119\",\"jobTitle\":\"판매 종사자\",\"verifiedMonths\":\"2025-08,2025-09,2025-12\",\"workCategoryCode\":\"3\",\"workplaceName\":\"가상 편의점 데모점\"},\"2\":{\"verifiedMonths\":\"2024-03,2024-04\",\"workCategoryCode\":\"1\",\"workplaceName\":\"가상 카페\"}},\"chainId\":\"31337\",\"contract\":\"0x5fbdb2315678afecb367f032d93f642f64180aa3\",\"evidence\":{\"cid\":\"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy\",\"sha256\":\"0xabababababababababababababababababababababababababababababababab\"},\"owner\":\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\",\"reviewedAt\":\"2026-11-27T05:30:00.000Z\",\"salt\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",\"schema\":\"slotin-career-credential\",\"schemaVersion\":\"1\",\"subjectName\":\"\\\"따옴표\\\\ 이름 😀\",\"summary\":{\"1\":\"2\",\"2\":\"0\",\"3\":\"3\",\"4\":\"0\",\"5\":\"0\"},\"version\":\"1\"}",
+      "credentialHash": "0x9a5ae5bfe57e7bec44eebdc6f01b9b062e21a02d7e6741880eb44e3bd8197a0c",
+      "months": [
+        2,
+        0,
+        3,
+        0,
+        0
+      ],
+      "packedMonths": "12884901890"
+    }
+  ]
+}

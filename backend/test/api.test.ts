@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { unavailableJobs } from "./job-helpers.ts";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { createApp } from "../src/app.ts";
 import { type DeploymentRecord, loadDeploymentRecord } from "../src/chain/deployment.ts";
 import { createDb, type Db } from "../src/db/client.ts";
 import { AppError, errorHandler } from "../src/http/errors.ts";
+import { testCareer } from "./career-helpers.ts";
 import { EvidenceStore } from "../src/storage/evidence.ts";
 import { localEnv, requireLocalNode, TEST_DATABASE_URL, unavailableRoles } from "./helpers.ts";
 
@@ -37,6 +39,7 @@ describe("HTTP API: /health, /config, errors", () => {
     db = createDb(TEST_DATABASE_URL);
     const accounts: string[] = await provider.send("eth_accounts", []);
     common = {
+      jobs: unavailableJobs,
       db,
       auth: env.auth,
       relayerAddress: accounts[19],
@@ -44,6 +47,7 @@ describe("HTTP API: /health, /config, errors", () => {
       log: () => {},
       roles: unavailableRoles,
       store: new EvidenceStore(path.join(os.tmpdir(), "slotin-api-test-unused")),
+      career: testCareer(),
     };
     api = await serve(createApp({ network: "localhost", record, provider, ...common }));
   });
@@ -69,7 +73,8 @@ describe("HTTP API: /health, /config, errors", () => {
     assert.equal(res.status, 200);
     const text = await res.text();
     const body = JSON.parse(text);
-    assert.deepEqual(Object.keys(body).sort(), ["chainId", "contracts", "deployBlock", "forwarderDomain", "network", "signatureTtlSeconds"]);
+    assert.deepEqual(Object.keys(body).sort(), ["careerSBT", "chainId", "contracts", "deployBlock", "forwarderDomain", "network", "signatureTtlSeconds"]);
+    assert.deepEqual(Object.keys(body.careerSBT).sort(), ["abi", "address", "consentPolicyHash", "deployBlock", "eip712Domain", "ipfs"]);
     assert.equal(body.chainId, record.chainId);
     assert.equal(body.signatureTtlSeconds, 600);
     for (const name of ["Forwarder", "MockToken", "JobEscrow"] as const) {

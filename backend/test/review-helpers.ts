@@ -117,13 +117,4 @@ export const workplaceFields = (over: Record<string, string> = {}) => ({
   ...over,
 });
 
-export const careerFields = (over: Record<string, string> = {}) => ({
-  workplaceName: "데모 편의점",
-  businessNumber: BN.b,
-  workCategoryCode: "3",
-  startDate: "2025-01-01",
-  endDate: "2025-03-31",
-  ...over,
-});
-
 export const doc = (data: Buffer = PDF, field = "document"): Part => ({ field, data });

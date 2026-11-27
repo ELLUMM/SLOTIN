@@ -1,0 +1,166 @@
+/**
+ * On-chain trade panel of one job (IMPLEMENTATION_PLAN 14단계, DECISIONS.md §3–§7). State, times and pending
+ * cancellation / settlement are read from JobEscrow through MetaMask's provider (not from SlotIn); the buttons
+ * are exactly the actions shared/jobs/actions.ts allows now. Nonces are read again right before each call.
+ * Every action is gas-sponsored (relayTx: EIP-712 signature, SlotIn's relayer pays; no ETH needed).
+ * Worker acceptance (A5): the browser checks the terms text against the chain (hash + values) and the accept
+ * button stays disabled unless every check passes.
+ */
+import { Contract, formatUnits, keccak256 } from "ethers";
+import { useEffect, useState } from "react";
+import { ACTION_LABEL, availableActions, type JobAction, type JobReads, type JobStatusName, OUTCOME_LABEL, type Outcome, ZERO_ADDRESS } from "../../../shared/jobs/actions.ts";
+import { INTEGRITY_FIELD_LABEL, termsIntegrityProblems } from "../../../shared/terms/integrity.ts";
+import { parseCanonicalTerms } from "../../../shared/terms/terms.ts";
+import { appConfig } from "../lib/api.ts";
+import { CATEGORY, COMPLETION_LABEL, escrowIface, fmtTime, JOB_STATUS } from "../lib/jobs.ts";
+import { relayTx } from "../lib/relay.ts";
+import { browserProvider } from "../lib/wallet.ts";
+
+const STATUS: JobStatusName[] = ["NONE", "FUNDED", "OFFERED", "HIRED", "DISPUTED", "PAID", "CANCELLED", "REFUNDED"];
+const OUTCOMES: (Outcome | "NONE")[] = ["NONE", "PAY_WORKER", "REFUND_EMPLOYER"];
+
+interface Extra {
+  completionType: number;
+  wage: bigint;
+  workCategoryCode: number;
+  termsHash: string;
+}
+
+export async function readJob(jobId: string): Promise<{ reads: JobReads; extra: Extra; escrow: string; chainId: number }> {
+  const cfg = await appConfig();
+  const escrow = cfg.contracts.JobEscrow.address;
+  const c = new Contract(escrow, escrowIface, browserProvider());
+  const [j, deadline, pending, s, block] = await Promise.all([
+    c.getFunction("getJob")(jobId),
+    c.getFunction("paymentDeadline")(jobId),
+    c.getFunction("pendingCancellationRequester")(jobId),
+    c.getFunction("pendingSettlement")(jobId),
+    browserProvider().getBlock("latest"),
+  ]);
+  return {
+    reads: {
+      job: { status: STATUS[Number(j.status)], employer: j.employer, worker: j.worker, workStart: j.workStart, workEnd: j.workEnd, offerNonce: Number(j.offerNonce), cancelRequester: j.cancelRequester, cancelNonce: j.cancelNonce },
+      now: BigInt(block!.timestamp),
+      deadline,
+      pendingCancellationRequester: pending,
+      pendingSettlement: { proposer: s[0], nonce: s[1], outcome: OUTCOMES[Number(s[2])] },
+    },
+    extra: { completionType: Number(j.completionType), wage: j.wage, workCategoryCode: Number(j.workCategoryCode), termsHash: j.termsHash },
+    escrow,
+    chainId: cfg.chainId,
+  };
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const short = (a: string) => `${a.slice(0, 8)}…${a.slice(-4)}`;
+const keyOf = (a: JobAction) => `${a.name}:${a.args.join(",")}`;
+
+export function JobPanel({ jobId, linked, termsJson, onChange }: { jobId: string; linked: string; termsJson?: string; onChange?: () => void }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof readJob>> | null>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const reload = () => readJob(jobId).then(setData, (e: Error) => setMsg(`상태 조회 실패: ${e.message}`));
+  useEffect(() => {
+    reload();
+    // re-read the chain periodically: on Sepolia new blocks arrive every ~12 s, so time-dependent buttons
+    // follow block.timestamp; on the local node blocks are only mined with transactions (see the hint below)
+    const timer = setInterval(reload, 15_000);
+    return () => clearInterval(timer);
+  }, [jobId]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (data === null) return <p className="muted">온체인 상태 조회 중… {msg}</p>;
+
+  const { reads, extra } = data;
+  const job = reads.job;
+  const actions = availableActions(reads, linked);
+  const role = same(linked, job.employer) ? "사업주" : same(linked, job.worker) ? "근로자" : "제3자";
+
+  // A5: integrity of the terms the worker is about to accept, computed here
+  const doc = termsJson ? parseCanonicalTerms(termsJson) : null;
+  const problems = termsJson ? termsIntegrityProblems(termsJson, { employer: job.employer, wage: extra.wage, workStart: job.workStart, workEnd: job.workEnd, workCategoryCode: extra.workCategoryCode, termsHash: extra.termsHash }, { chainId: data.chainId, escrow: data.escrow }, keccak256, doc!) : null;
+  const acceptBlocked = problems === null || problems.length > 0;
+
+  const run = async (a: JobAction) => {
+    setBusy(true);
+    setMsg("");
+    try {
+      // fresh read right before the call: the action must still be available, with the current nonces
+      const fresh = await readJob(jobId);
+      const now = availableActions(fresh.reads, linked).find((x) => x.name === a.name && (a.name !== "proposeSettlement" || x.args[0] === a.args[0]));
+      if (now === undefined) throw new Error("상태가 바뀌어 이 작업을 할 수 없습니다. 화면을 새로고침했습니다.");
+      const conv = (x: unknown) => (x === "PAY_WORKER" ? 1 : x === "REFUND_EMPLOYER" ? 2 : x);
+      let args: unknown[] = [jobId, ...now.args.map(conv)];
+      if (now.name === "acceptHire") {
+        if (!termsJson) throw new Error("근무 조건 원문이 없습니다");
+        const p = termsIntegrityProblems(termsJson, { employer: fresh.reads.job.employer, wage: fresh.extra.wage, workStart: fresh.reads.job.workStart, workEnd: fresh.reads.job.workEnd, workCategoryCode: fresh.extra.workCategoryCode, termsHash: fresh.extra.termsHash }, { chainId: fresh.chainId, escrow: fresh.escrow }, keccak256);
+        if (p.length > 0) throw new Error(`근무 조건이 온체인 값과 다릅니다: ${p.map((x) => INTEGRITY_FIELD_LABEL[x]).join(", ")}`);
+        args = [jobId, now.args[0], keccak256(new TextEncoder().encode(termsJson))]; // the hash computed here
+      }
+      const label = now.name === "proposeSettlement" || now.name === "agreeSettlement" ? `${ACTION_LABEL[now.name]} (${OUTCOME_LABEL[now.args.at(-1) as Outcome]})` : ACTION_LABEL[now.name];
+      // gas-sponsored: the linked wallet signs, SlotIn's relayer submits (DECISIONS.md §16 F)
+      await relayTx({ to: fresh.escrow, data: escrowIface.encodeFunctionData(now.name, args), fn: `JobEscrow.${now.name}`, label, linked }, setMsg);
+      setMsg(`${label} 완료`);
+      onChange?.();
+    } catch (e) {
+      setMsg(`실패: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
+
+  const s = reads.pendingSettlement;
+  return (
+    <div style={{ background: "#f6f7f9", padding: 8, borderRadius: 6, marginTop: 6 }}>
+      <div>
+        <strong>Job #{jobId}</strong> · {JOB_STATUS[job.status] ?? job.status}
+        {extra.completionType > 0 && ` · ${COMPLETION_LABEL[extra.completionType]}`} · 내 역할: {role}
+      </div>
+      <div className="muted">
+        급여 {formatUnits(extra.wage, 18)} SLOT · {CATEGORY[extra.workCategoryCode - 1]} · 근무 {fmtTime(job.workStart.toString())} ~ {fmtTime(job.workEnd.toString())} · 지급 기한(종료 + 72시간) {fmtTime(reads.deadline.toString())} · 기준 시각(최신 블록) {fmtTime(reads.now.toString())}
+        {job.worker !== ZERO_ADDRESS && ` · 근로자 ${short(job.worker)}`}
+        {job.status === "OFFERED" && ` · 제안 #${job.offerNonce}`}
+      </div>
+      {reads.pendingCancellationRequester !== ZERO_ADDRESS && <div>상호 취소 요청 중: {same(reads.pendingCancellationRequester, linked) ? "내가 요청 (상대방 응답 대기)" : "상대방이 요청 (동의 또는 거절)"}</div>}
+      {s.outcome !== "NONE" && <div>정산안: {OUTCOME_LABEL[s.outcome]} · {same(s.proposer, linked) ? "내가 제안 (상대방 응답 대기)" : "상대방 제안"}</div>}
+      {job.status === "DISPUTED" && s.outcome === "NONE" && <div className="muted">분쟁 중: 양측이 같은 정산안에 합의해야 예치금이 지급 또는 반환됩니다.</div>}
+
+      {termsJson && job.status === "OFFERED" && same(linked, job.worker) && (
+        <div>
+          <strong>근무 조건 무결성 검증 (이 브라우저에서 계산)</strong>
+          <ul>
+            {Object.keys(INTEGRITY_FIELD_LABEL).map((f) => (
+              <li key={f} className={problems!.includes(f) ? "fail" : "ok"}>
+                {problems!.includes(f) ? "불일치" : "일치"} · {INTEGRITY_FIELD_LABEL[f]}
+              </li>
+            ))}
+          </ul>
+          {doc && <div className="muted">휴게 시간: {doc.breakMinutes === undefined ? "미지정" : doc.breakMinutes === "0" ? "휴게 없음" : `${doc.breakMinutes}분`} · 담당 업무: {doc.duties ?? "미지정"}</div>}
+        </div>
+      )}
+
+      {actions.map((a) => (
+        <button key={keyOf(a)} disabled={busy || (a.name === "acceptHire" && acceptBlocked)} onClick={() => run(a)}>
+          {ACTION_LABEL[a.name]}
+          {a.name === "proposeSettlement" || a.name === "agreeSettlement" ? ` (${OUTCOME_LABEL[a.args.at(-1) as Outcome]})` : ""}
+        </button>
+      ))}
+      {(() => {
+        // a time boundary passed on the wall clock but the chain has no newer block yet (local node without
+        // transactions): the contract judges by the next block's timestamp, so the button appears with the next block
+        const wall = BigInt(Math.floor(Date.now() / 1000));
+        const boundaries = [job.workStart, job.workEnd, reads.deadline].filter((t) => reads.now < t && wall >= t);
+        return boundaries.length > 0 && ["FUNDED", "OFFERED", "HIRED"].includes(job.status) ? (
+          <div className="muted">
+            현재 시각은 근무 시작·종료(또는 지급 기한)를 지났지만, 체인의 최신 블록 시각({fmtTime(reads.now.toString())})은 아직 이전입니다. 컨트랙트는 블록 시각으로 판단하므로 새 블록이 생기면 해당 버튼이 표시됩니다(로컬 노드는 트랜잭션이 있을 때만 블록 생성).
+          </div>
+        ) : null;
+      })()}
+      {job.status === "FUNDED" && same(linked, job.employer) && reads.now < job.workStart && <div className="muted">모집 중: 채용 제안(제안 철회 후 같은 근로자에게 다시 제안하는 경우 포함)은 아래 지원자 목록에서 보냅니다.</div>}
+      {actions.length === 0 && <span className="muted">지금 할 수 있는 작업이 없습니다.</span>}
+      <button disabled={busy} onClick={reload} style={{ background: "#fff", color: "#2f5bd3" }}>
+        상태 새로고침
+      </button>
+      {msg && <div className={msg.startsWith("실패") || msg.startsWith("상태 조회") ? "fail" : "ok"}>{msg}</div>}
+    </div>
+  );
+}

@@ -124,12 +124,17 @@ export class Upload {
     this.temps.push(path.join(this.store.tmpDir, name));
   }
 
-  /** Checks the type of every file, hashes it and moves it into the evidence directory. */
-  async promote(): Promise<StoredFile[]> {
+  /**
+   * Checks the type of every file (magic bytes; `pdfOnly` accepts PDF only), hashes it and moves it into
+   * the evidence directory.
+   */
+  async promote(opts: { pdfOnly?: boolean } = {}): Promise<StoredFile[]> {
     const out: StoredFile[] = [];
     for (const f of this.files) {
       const type = sniffType(await readHead(f.path, 8));
-      if (type === null) throw new AppError(415, "UNSUPPORTED_FILE", "Only PDF, JPG and PNG files are accepted");
+      if (type === null || (opts.pdfOnly === true && type.ext !== "pdf")) {
+        throw new AppError(415, "UNSUPPORTED_FILE", opts.pdfOnly === true ? "Only PDF files are accepted" : "Only PDF, JPG and PNG files are accepted");
+      }
       const sha256 = await sha256File(f.path);
       const storageName = `${randomName()}.${type.ext}`;
       const dest = this.store.pathOf(storageName);

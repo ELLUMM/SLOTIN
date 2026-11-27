@@ -11,7 +11,9 @@ import type { Db } from "../db/client.js";
 import type { EvidenceStore } from "./evidence.js";
 
 type Tx = Parameters<Parameters<Db["$transaction"]>[0]>[0];
-export type EvidenceLink = { workplaceSubmissionId: { in: number[] } } | { careerId: { in: number[] } };
+export type EvidenceLink =
+  | { workplaceSubmissionId: { in: number[] } }
+  | { careerApplicationId: { in: number[] } };
 
 /** Step 1, inside the status-changing transaction. */
 export async function markEvidenceDeleted(tx: Tx, link: EvidenceLink, now: Date): Promise<void> {

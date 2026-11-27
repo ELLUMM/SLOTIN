@@ -1,7 +1,8 @@
 /**
  * HTTP app: GET /health, GET /config, JSON 404 and error handling (stage 7); accounts and wallet
- * linking (stage 8); workplace review, external career review and evidence files (stage 9). Feature
- * routes (postings, relay, history ...) are added in later stages.
+ * linking (stage 8); workplace review and evidence files (stage 9); career credential applications,
+ * encryption keys and issuances (career credential MVP, DECISIONS.md §15). The stage 9 external career
+ * routes (/careers) are no longer mounted. Postings and matching come in M3.
  */
 import express from "express";
 import type { DeploymentRecord } from "../../shared/deployment/verify.js";
@@ -9,8 +10,21 @@ import { accountRoutes } from "./auth/routes.js";
 import { WindowCounter } from "./auth/rate-limit.js";
 import type { EmployerRoles } from "./chain/employer-roles.js";
 import { adminRoutes } from "./modules/admin/routes.js";
-import { careerRoutes } from "./modules/careers/routes.js";
+import type { HpkeSuite } from "../../shared/career/container.js";
+import type { CareerDeploymentRecord } from "../../shared/deployment/career.js";
+import type { CareerChain } from "./chain/career.js";
 import type { ReviewDeps } from "./modules/common.js";
+import { credentialRoutes } from "./modules/credentials/routes.js";
+import { revocationRoutes } from "./modules/credentials/revocations.js";
+import { postingRoutes } from "./modules/postings/routes.js";
+import { relayRoutes, relayService } from "./modules/relay/routes.js";
+import { historyRoutes } from "./modules/history/routes.js";
+import type { HistoryChain } from "./chain/history.js";
+import { DEFAULT_RECENT_LIMIT } from "../../shared/history/aggregate.js";
+import type { RelayNetwork } from "./chain/relay.js";
+import type { RelayConfig } from "./config/env.js";
+import type { JobChain } from "./chain/jobs.js";
+import type { CidStore } from "./storage/ipfs.js";
 import { workplaceRoutes } from "./modules/workplaces/routes.js";
 import type { EvidenceStore } from "./storage/evidence.js";
 import { fileRoutes } from "./storage/routes.js";
@@ -33,6 +47,26 @@ export interface AppDeps {
   roles: EmployerRoles;
   /** private evidence storage (stage 9) */
   store: EvidenceStore;
+  /** JobEscrow reads for postings and hiring (MVP M3) */
+  jobs: JobChain;
+  /** confirmations required for JobEscrow transactions (default 1) */
+  chainConfirmations?: number;
+  /** career credential (DECISIONS.md §15) */
+  career: {
+    record: CareerDeploymentRecord;
+    chain: CareerChain;
+    ipfs: CidStore;
+    /** IPFS gateway URL prefixes (…/ipfs/) for pages; default: this backend's development gateway */
+    gateways?: string[];
+    hpke: HpkeSuite;
+    consentTtlSeconds: number;
+    confirmations: number;
+    approvedRetentionDays: number;
+  };
+  /** gas sponsoring (DECISIONS.md §9-9, §16 F); POST /relay is mounted only when set */
+  relay?: { net: RelayNetwork; limits: RelayConfig };
+  /** trade history, career and certificates (IMPLEMENTATION_PLAN B); the routes are mounted only when set */
+  history?: HistoryChain;
   /** server time in milliseconds (injected by tests) */
   now?: () => number;
   log?: (message: string, error: unknown) => void;
@@ -43,7 +77,7 @@ export interface AppDeps {
  * chain id, contract addresses and ABIs, the forwarder's EIP-712 domain and the signature validity.
  * Never includes the RPC URL, keys, database settings or other environment values.
  */
-export function publicConfig(deps: Pick<AppDeps, "network" | "record" | "signatureTtlSeconds">) {
+export function publicConfig(deps: Pick<AppDeps, "network" | "record" | "signatureTtlSeconds"> & { career?: Pick<AppDeps["career"], "record" | "ipfs" | "gateways"> }) {
   const { record } = deps;
   const contract = (name: keyof DeploymentRecord["contracts"]) => ({
     address: record.contracts[name].address,
@@ -61,6 +95,17 @@ export function publicConfig(deps: Pick<AppDeps, "network" | "record" | "signatu
       verifyingContract: record.contracts.Forwarder.address,
     },
     signatureTtlSeconds: deps.signatureTtlSeconds,
+    careerSBT:
+      deps.career === undefined
+        ? null
+        : {
+            address: deps.career.record.address,
+            abi: deps.career.record.abi,
+            deployBlock: deps.career.record.deployBlock,
+            consentPolicyHash: deps.career.record.consentPolicyHash,
+            eip712Domain: { ...deps.career.record.eip712Domain, chainId: deps.career.record.chainId, verifyingContract: deps.career.record.address },
+            ipfs: { store: deps.career.ipfs.kind, gateway: "/ipfs/", gateways: deps.career.gateways ?? ["/ipfs/"] },
+          },
   };
 }
 
@@ -116,7 +161,38 @@ export function createApp(deps: AppDeps) {
     log: deps.log ?? ((m, e) => console.error(m, e)),
   };
   app.use(workplaceRoutes(review));
-  app.use(careerRoutes(review));
+  const credentialDeps = {
+    ...review,
+    career: deps.career.chain,
+    ipfs: deps.career.ipfs,
+    hpke: deps.career.hpke,
+    consentTtlSeconds: deps.career.consentTtlSeconds,
+    confirmations: deps.career.confirmations,
+    approvedRetentionDays: deps.career.approvedRetentionDays,
+  };
+  app.use(credentialRoutes(credentialDeps));
+  app.use(revocationRoutes(credentialDeps));
+  app.use(postingRoutes({ ...review, jobs: deps.jobs, career: deps.career.chain, ...(deps.history === undefined ? {} : { history: deps.history }), confirmations: deps.chainConfirmations ?? 1 }));
+  if (deps.relay !== undefined) {
+    const relayDeps = {
+      ...review,
+      net: deps.relay.net,
+      limits: deps.relay.limits,
+      jobs: deps.jobs,
+      career: deps.career.chain,
+      ...(deps.history === undefined ? {} : { history: deps.history }),
+      signatureTtlSeconds: deps.signatureTtlSeconds,
+      contracts: {
+        JobEscrow: { address: deps.record.contracts.JobEscrow.address, abi: deps.record.contracts.JobEscrow.abi as unknown[] },
+        MockToken: { address: deps.record.contracts.MockToken.address, abi: deps.record.contracts.MockToken.abi as unknown[] },
+        CareerSBT: { address: deps.career.record.address, abi: deps.career.record.abi },
+      },
+    };
+    const service = relayService(relayDeps);
+    app.locals.relay = service;
+    app.use(relayRoutes(relayDeps, service));
+  }
+  if (deps.history !== undefined) app.use(historyRoutes({ ...review, history: deps.history, career: deps.career.chain, network: deps.network, recentLimit: DEFAULT_RECENT_LIMIT }));
   app.use(adminRoutes(review));
   app.use(fileRoutes(review));
 

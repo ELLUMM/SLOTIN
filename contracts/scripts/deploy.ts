@@ -2,7 +2,10 @@
  * Deploys the OpenZeppelin ERC2771Forwarder, then MockToken(forwarder), then
  * JobEscrow(MockToken, forwarder), verifies the result against the live chain and writes
  * deployments/<network>.json (atomically replacing any previous record).
- * Run it once per deployment: a second run deploys again and replaces the record.
+ * Guard (DECISIONS.md §11, revised): with an existing record of any kind the deployment stops unless
+ * DEPLOY_FORCE=1; even then the target network / chain id, the RPC connection and the backup of the old record
+ * (deployments/archive/) must succeed, otherwise it stops.
+ * Isolated run (no --network, in-process Hardhat network): needs DEPLOY_RECORD_OUT (a temporary path).
  *
  * Usage (local): npm run node   (separate terminal)
  *                npm run deploy:local
@@ -12,7 +15,10 @@ import {
   ARTIFACT_NAMES,
   assertExpectedChain,
   type ContractName,
+  deploymentPath,
+  EXPECTED_CHAIN_IDS,
   FORWARDER_NAME,
+  guardExistingRecord,
   RECORD_VERSION,
   type DeployedContract,
   type DeploymentRecord,
@@ -25,10 +31,32 @@ const connection = await network.create();
 const { ethers, networkName } = connection;
 
 const { chainId } = await ethers.provider.getNetwork();
-assertExpectedChain(networkName, chainId); // refuses unknown networks / wrong chain ids
+const isolated = EXPECTED_CHAIN_IDS[networkName] === undefined;
+if (isolated) {
+  if (process.env.DEPLOY_RECORD_OUT === undefined) throw new Error(`Network "${networkName}" is not a deployment target; an isolated run needs DEPLOY_RECORD_OUT`);
+} else {
+  assertExpectedChain(networkName, chainId); // refuses unknown networks / wrong chain ids
+}
+const recordFile = isolated ? process.env.DEPLOY_RECORD_OUT! : deploymentPath(networkName);
 
 const [deployer] = await ethers.getSigners();
-console.log(`Network ${networkName} (chainId ${chainId}), deployer ${deployer.address}`);
+console.log(`Network ${networkName} (chainId ${chainId}), deployer ${deployer.address}${isolated ? " (isolated run)" : ""}`);
+
+// RPC health before anything else (also with DEPLOY_FORCE=1)
+try {
+  const latest = await ethers.provider.getBlock("latest");
+  if (latest === null) throw new Error("no latest block");
+} catch (e) {
+  throw new Error(`RPC check failed (${(e as Error).message}); deployment stopped`);
+}
+
+// guard: before anything is deployed
+const guard = await guardExistingRecord({
+  file: recordFile,
+  force: process.env.DEPLOY_FORCE === "1",
+  isValid: async (r) => BigInt(r.chainId) === chainId && (await verifyDeployment(ethers.provider, r, "runtime")).every((c) => c.ok),
+});
+if (guard.action === "archived") console.log(`DEPLOY_FORCE=1: existing record (${guard.state}) archived and verified: ${guard.archive}`);
 
 async function deploy(name: ContractName, args: unknown[]): Promise<DeployedContract> {
   const contract = await ethers.deployContract(ARTIFACT_NAMES[name], args, deployer);
@@ -79,6 +107,6 @@ if (!ok || record.admin !== deployer.address) {
   throw new Error("Deployment verification failed; deployment record NOT written");
 }
 
-const file = await writeDeployment(record);
+const file = await writeDeployment(record, recordFile);
 console.log(`Deployment record written: ${file}`);
 await connection.close();

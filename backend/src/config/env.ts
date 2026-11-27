@@ -4,7 +4,7 @@
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Wallet } from "ethers";
+import { parseEther, parseUnits, Wallet } from "ethers";
 import { z } from "zod";
 
 /** backend/ directory: relative paths in the configuration are resolved from here. */
@@ -56,6 +56,8 @@ const schema = (publicAddresses: readonly string[]) => z
       .regex(/^0x[0-9a-fA-F]{64}$/, "must be 0x followed by 64 hex digits")
       .optional(),
     SIGNATURE_TTL_SECONDS: z.coerce.number().int().positive().default(600),
+    // trade history: eth_getLogs block range per request (0 = no limit; default: localhost 0, sepolia 2000)
+    LOG_CHUNK_BLOCKS: z.coerce.number().int().min(0).max(1_000_000).optional(),
     // --- authentication and wallet linking (stage 8) ---
     JWT_SECRET: z
       .string()
@@ -76,8 +78,49 @@ const schema = (publicAddresses: readonly string[]) => z
     // --- evidence files (stage 9) ---
     STORAGE_DIR: z.string().min(1).default("storage"),
     UPLOAD_USER_LIMIT: z.coerce.number().int().positive().default(20),
+    // --- career credential (DECISIONS.md §15) ---
+    /** CareerSBT record written by contracts/scripts/deploy-career.ts (default on localhost below) */
+    CAREER_DEPLOYMENT_FILE: z.string().min(1).optional(),
+    /** IPFS adapter: memory (development, lost on restart) or pinata (Pinata v3 Files API, public network) */
+    IPFS_STORE: z.enum(["memory", "pinata"]).default("memory"),
+    /** Pinata API JWT (only with IPFS_STORE=pinata; keep it in .env only) */
+    PINATA_JWT: z.string().min(20).optional(),
+    /** dedicated Pinata gateway origin, e.g. https://example.mypinata.cloud (only with IPFS_STORE=pinata) */
+    IPFS_GATEWAY_URL: z.url({ protocol: /^https$/ }).optional(),
+    /** public IPFS gateways (comma separated https origins) offered to pages for reading without SlotIn */
+    IPFS_PUBLIC_GATEWAYS: z.string().default("https://ipfs.io,https://dweb.link"),
+    CONSENT_TTL_SECONDS: z.coerce.number().int().positive().default(7 * 86400),
+    /** blocks a CareerSBT registration needs (default: 1 on localhost, 2 on sepolia) */
+    CAREER_CONFIRMATIONS: z.coerce.number().int().min(1).optional(),
+    /** blocks a JobEscrow transaction (posting activation) needs (default: 1 on localhost, 2 on sepolia) */
+    CHAIN_CONFIRMATIONS: z.coerce.number().int().min(1).optional(),
+    APPROVED_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+    CAREER_RECONCILE_SECONDS: z.coerce.number().int().positive().default(15),
+    // --- gas sponsoring (DECISIONS.md §9-9, §16; operating limits, not contract limits) ---
+    /** sponsored requests per user per rolling 24 h (settlement / payout calls and faucet counted separately) */
+    RELAY_WORKER_DAILY_LIMIT: z.coerce.number().int().min(0).default(30),
+    RELAY_EMPLOYER_DAILY_LIMIT: z.coerce.number().int().min(0).default(50),
+    /** sponsored faucet calls per account per rolling 24 h */
+    RELAY_FAUCET_DAILY_LIMIT: z.coerce.number().int().min(0).default(1),
+    /** fee caps (gwei): a request is refused while the network fee is above them */
+    RELAY_MAX_FEE_GWEI: z.coerce.number().positive().default(100),
+    RELAY_MAX_PRIORITY_FEE_GWEI: z.coerce.number().positive().default(2),
+    /** platform spend cap per rolling 24 h in ETH (sum of the worst case of pending + actual cost of sent requests) */
+    RELAY_DAILY_BUDGET_ETH: z.string().regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$/, "must be a decimal ETH amount").default("0.5"),
+    RELAY_RECEIPT_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(120),
   })
   .superRefine((v, ctx) => {
+    if (v.IPFS_STORE === "pinata") {
+      if (v.PINATA_JWT === undefined) ctx.addIssue({ code: "custom", path: ["PINATA_JWT"], message: "required with IPFS_STORE=pinata" });
+      if (v.IPFS_GATEWAY_URL === undefined) ctx.addIssue({ code: "custom", path: ["IPFS_GATEWAY_URL"], message: "required with IPFS_STORE=pinata (dedicated gateway origin)" });
+    } else if (v.PINATA_JWT !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["PINATA_JWT"], message: "only used with IPFS_STORE=pinata" });
+    }
+    for (const g of v.IPFS_PUBLIC_GATEWAYS.split(",").map((x) => x.trim()).filter(Boolean)) {
+      if (!URL.canParse(g) || new URL(g).protocol !== "https:" || new URL(g).origin !== g) {
+        ctx.addIssue({ code: "custom", path: ["IPFS_PUBLIC_GATEWAYS"], message: `not an https origin: ${g}` });
+      }
+    }
     if (v.CHAIN_NETWORK === "localhost") {
       if (v.RELAYER_ACCOUNT_INDEX === undefined) {
         ctx.addIssue({ code: "custom", path: ["RELAYER_ACCOUNT_INDEX"], message: "required on localhost (unlocked node account index)" });
@@ -93,6 +136,9 @@ const schema = (publicAddresses: readonly string[]) => z
       }
       if (v.RELAYER_ACCOUNT_INDEX !== undefined) {
         ctx.addIssue({ code: "custom", path: ["RELAYER_ACCOUNT_INDEX"], message: "only used on localhost" });
+      }
+      if (v.CAREER_DEPLOYMENT_FILE === undefined) {
+        ctx.addIssue({ code: "custom", path: ["CAREER_DEPLOYMENT_FILE"], message: "required outside localhost" });
       }
     }
   });
@@ -148,6 +194,50 @@ export interface Env {
   auth: AuthConfig;
   /** absolute path of the private evidence storage directory (stage 9; never served statically) */
   storageDir: string;
+  /** confirmations required for JobEscrow transactions (posting activation) */
+  chainConfirmations: number;
+  career: CareerConfig;
+  relay: RelayConfig;
+  /** trade history reads (IMPLEMENTATION_PLAN B): eth_getLogs block range per request, 0 = no limit */
+  logChunkBlocks: number;
+}
+
+/** Gas sponsoring limits (DECISIONS.md §9-9, §16). */
+export interface RelayConfig {
+  workerDailyLimit: number;
+  employerDailyLimit: number;
+  faucetDailyLimit: number;
+  maxFeePerGasWei: bigint;
+  maxPriorityFeePerGasWei: bigint;
+  dailyBudgetWei: bigint;
+  receiptTimeoutMs: number;
+}
+
+/** default relay limits (tests and code paths without an environment) */
+export const DEFAULT_RELAY: RelayConfig = {
+  workerDailyLimit: 30,
+  employerDailyLimit: 50,
+  faucetDailyLimit: 1,
+  maxFeePerGasWei: parseUnits("100", "gwei"),
+  maxPriorityFeePerGasWei: parseUnits("2", "gwei"),
+  dailyBudgetWei: parseEther("0.5"),
+  receiptTimeoutMs: 120_000,
+};
+
+/** Career credential settings (DECISIONS.md §15). */
+export interface CareerConfig {
+  /** absolute path of the CareerSBT deployment record */
+  deploymentFile: string;
+  ipfsStore: "memory" | "pinata";
+  /** Pinata JWT and dedicated gateway origin (IPFS_STORE=pinata only) */
+  pinataJwt?: string;
+  gatewayUrl?: string;
+  /** public IPFS gateway origins for reading without SlotIn */
+  publicGateways: string[];
+  consentTtlSeconds: number;
+  confirmations: number;
+  approvedRetentionDays: number;
+  reconcileSeconds: number;
 }
 
 export class EnvError extends Error {
@@ -205,5 +295,27 @@ export function loadEnv(
       },
     },
     storageDir: path.resolve(BACKEND_ROOT, v.STORAGE_DIR),
+    chainConfirmations: v.CHAIN_CONFIRMATIONS ?? (v.CHAIN_NETWORK === "sepolia" ? 2 : 1),
+    logChunkBlocks: v.LOG_CHUNK_BLOCKS ?? (v.CHAIN_NETWORK === "sepolia" ? 2000 : 0),
+    relay: {
+      workerDailyLimit: v.RELAY_WORKER_DAILY_LIMIT,
+      employerDailyLimit: v.RELAY_EMPLOYER_DAILY_LIMIT,
+      faucetDailyLimit: v.RELAY_FAUCET_DAILY_LIMIT,
+      maxFeePerGasWei: parseUnits(String(v.RELAY_MAX_FEE_GWEI), "gwei"),
+      maxPriorityFeePerGasWei: parseUnits(String(v.RELAY_MAX_PRIORITY_FEE_GWEI), "gwei"),
+      dailyBudgetWei: parseEther(v.RELAY_DAILY_BUDGET_ETH),
+      receiptTimeoutMs: v.RELAY_RECEIPT_TIMEOUT_SECONDS * 1000,
+    },
+    career: {
+      deploymentFile: path.resolve(BACKEND_ROOT, v.CAREER_DEPLOYMENT_FILE ?? "../contracts/deployments/localhost.career.json"),
+      ipfsStore: v.IPFS_STORE,
+      pinataJwt: v.PINATA_JWT,
+      gatewayUrl: v.IPFS_GATEWAY_URL,
+      publicGateways: v.IPFS_PUBLIC_GATEWAYS.split(",").map((x) => x.trim()).filter(Boolean),
+      consentTtlSeconds: v.CONSENT_TTL_SECONDS,
+      confirmations: v.CAREER_CONFIRMATIONS ?? (v.CHAIN_NETWORK === "sepolia" ? 2 : 1),
+      approvedRetentionDays: v.APPROVED_RETENTION_DAYS,
+      reconcileSeconds: v.CAREER_RECONCILE_SECONDS,
+    },
   };
 }

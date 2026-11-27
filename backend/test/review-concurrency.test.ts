@@ -15,7 +15,7 @@ import { errorHandler } from "../src/http/errors.ts";
 import { workplaceRoutes } from "../src/modules/workplaces/routes.ts";
 import type { Db } from "../src/db/client.ts";
 import { emptyTestDb, type FakeRoles, fakeRoles, startTestApi, type TestApi } from "./helpers.ts";
-import { careerFields, doc, makeUser, sendForm, storedFiles, type TestUser, workplaceFields } from "./review-helpers.ts";
+import { doc, makeUser, sendForm, storedFiles, type TestUser, workplaceFields } from "./review-helpers.ts";
 
 const N = 8;
 /** fictitious patterned business numbers with valid check digits (not real businesses) */
@@ -151,34 +151,6 @@ describe("stage 9 concurrency", () => {
       await assertConsistent();
     }
     t.diagnostic(`outcomes ${JSON.stringify(outcomes)}`);
-  });
-
-  it("D9 under concurrency: two new categories at one business number are not both approved without confirmation", async () => {
-    const worker = await makeUser(db, "worker@example.test", "WORKER");
-    const ids: number[] = [];
-    for (const code of ["1", "3", "5"]) {
-      ids.push((await sendForm(api, "/careers", worker, careerFields({ workCategoryCode: code }), [doc(undefined, "documents")])).body.career.id);
-    }
-    const rs = await Promise.all(ids.map((id) => api.request("POST", `/admin/careers/${id}/approve`, {}, admin.headers)));
-    assert.equal(rs.filter((r) => r.status === 200).length, 1);
-    assert.ok(rs.filter((r) => r.status !== 200).every((r) => r.body.error.code === "CATEGORY_CONFIRMATION_REQUIRED"));
-    assert.equal(await db.externalCareer.count({ where: { status: "APPROVED" } }), 1);
-  });
-
-  it("simultaneous cancel and approve of one career: one outcome, files match the outcome", async () => {
-    const worker = await makeUser(db, "worker@example.test", "WORKER");
-    for (let round = 0; round < 4; round++) {
-      const id = (await sendForm(api, "/careers", worker, careerFields(), [doc(undefined, "documents")])).body.career.id;
-      const [c, a] = await Promise.all([
-        api.request("POST", `/careers/${id}/cancel`, {}, worker.headers),
-        api.request("POST", `/admin/careers/${id}/approve`, {}, admin.headers),
-      ]);
-      assert.equal([c.status, a.status].filter((s) => s === 200).length, 1, `${c.status} ${a.status}`);
-      const row = await db.externalCareer.findUniqueOrThrow({ where: { id }, include: { evidence: true } });
-      assert.equal(row.status, c.status === 200 ? "CANCELLED" : "APPROVED");
-      assert.equal(row.evidence[0].deletedAt !== null, row.status === "CANCELLED");
-    }
-    await assertConsistent();
   });
 
   it("revocation that read the approval before a re-review approval committed is refused (409) without partial changes", async () => {

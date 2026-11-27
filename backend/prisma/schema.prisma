@@ -4,8 +4,12 @@
 // Not stored here (read from the chain on request, DECISIONS.md §9-8): job status, wage payments,
 // disputes and settlements, SlotIn career counts and aggregates, two-way transaction history,
 // termsHash and workCategoryCode of a created job, or any cache of on-chain data.
-// Not stored either: on-chain employer roles (isEmployer is read from the chain), any career credential
-// (a blockchain-based credential is designed after stage 9), personal data or evidence on-chain.
+// Not stored either: on-chain employer roles (isEmployer is read from the chain), on-chain credential
+// state (CareerSBT months / status / version are read from the chain), personal data or evidence on-chain.
+// Career credential MVP (DECISIONS.md §15): applications, admin-entered careers and the plaintext
+// credential JSON are temporary; after the issuance is confirmed on-chain they are deleted and only a
+// minimal audit record stays (ids, reviewer and times, statuses, PDF SHA-256, tx hash, token / version,
+// CID and JSON hash, deletion time). The stage 9 ExternalCareer table was removed (2026-11-27).
 
 generator client {
   provider = "prisma-client"
@@ -27,7 +31,12 @@ enum QualificationCombine {
   OR
 }
 
-/// Operational state of a relayed request (stage 12 may refine the transitions).
+/// Operational state of a relayed request (DECISIONS.md §9-9, §16 F):
+/// RECEIVED = validated, waiting in the single send queue; SUBMITTED = transaction sent; SUCCEEDED / FAILED =
+/// mined with status 1 / 0; REJECTED = refused before sending (simulation, fee cap, budget, balance; the
+/// signed request was not executed and may be retried explicitly while valid); UNKNOWN = the outcome could not
+/// be determined yet (no receipt in time) — checked again from the receipt and the forwarder nonce, never
+/// re-sent automatically.
 enum RelayStatus {
   RECEIVED
   SUBMITTED
@@ -47,16 +56,19 @@ model User {
   walletLinkedAt DateTime?
   createdAt      DateTime  @default(now())
 
-  walletNonces       WalletNonce[]
-  workplaces         Workplace[]           @relation("WorkplaceOwner")
-  reviewedWorkplaces WorkplaceSubmission[] @relation("WorkplaceReviewer")
-  revokedWorkplaces  WorkplaceSubmission[] @relation("WorkplaceRevoker")
-  externalCareers    ExternalCareer[]      @relation("CareerWorker")
-  reviewedCareers    ExternalCareer[]      @relation("CareerReviewer")
-  revokedCareers     ExternalCareer[]      @relation("CareerRevoker")
-  evidenceFiles      EvidenceFile[]        @relation("EvidenceOwner")
-  applications       Application[]
-  relayRequests      RelayRequest[]
+  walletNonces         WalletNonce[]
+  workplaces           Workplace[]           @relation("WorkplaceOwner")
+  reviewedWorkplaces   WorkplaceSubmission[] @relation("WorkplaceReviewer")
+  revokedWorkplaces    WorkplaceSubmission[] @relation("WorkplaceRevoker")
+  evidenceFiles        EvidenceFile[]        @relation("EvidenceOwner")
+  careerApplications   CareerApplication[]   @relation("ApplicationWorker")
+  reviewedApplications CareerApplication[]   @relation("ApplicationReviewer")
+  encryptionKey        EncryptionKey?
+  credentialIssuances  CredentialIssuance[]
+  revocationsOfMine    CredentialRevocation[] @relation("RevocationWorker")
+  revocationsRequested CredentialRevocation[] @relation("RevocationAdmin")
+  applications         Application[]
+  relayRequests        RelayRequest[]
 }
 
 /// One-time nonce for wallet linking (ERC-4361 / SIWE, stage 8). The server builds the whole message,
@@ -90,17 +102,6 @@ enum WorkplaceSubmissionStatus {
   REVOKED
   /// a newer submission of the same workplace was approved
   SUPERSEDED
-}
-
-/// Review state of an external career submission (stage 9). APPROVED only means "an admin reviewed the
-/// evidence and approved it"; it is not a final career certification (a blockchain-based credential is
-/// designed in a later stage).
-enum CareerStatus {
-  PENDING
-  APPROVED
-  REJECTED
-  CANCELLED
-  REVOKED
 }
 
 /// Workplace (stage 9): the stable id an employer's postings and screens refer to. Business verification
@@ -159,47 +160,14 @@ model WorkplaceSubmission {
   @@index([status])
 }
 
-/// External (off-SlotIn) career submitted by a worker with 1-5 evidence files. Never edited (re-apply =
-/// new row). Months are counted from APPROVED rows only: per work category, overlapping days within the
-/// same business registration number count once, different numbers are summed (stage 9 policy).
-model ExternalCareer {
-  id               Int          @id @default(autoincrement())
-  workerId         Int
-  /// display only; the workplace is identified by businessNumber
-  workplaceName    String
-  /// 10 digits, checksum validated; the admin checks it against the evidence
-  businessNumber   String
-  workCategoryCode Int
-  /// calendar dates in Korea time, YYYY-MM-DD, both ends included
-  startDate        String
-  endDate          String
-  status           CareerStatus @default(PENDING)
-  reviewedById     Int?
-  reviewedAt       DateTime?
-  rejectReason     String?
-  revokedById      Int?
-  revokedAt        DateTime?
-  revokeReason     String?
-  cancelledAt      DateTime?
-  createdAt        DateTime     @default(now())
-
-  worker     User           @relation("CareerWorker", fields: [workerId], references: [id], onDelete: Cascade)
-  reviewedBy User?          @relation("CareerReviewer", fields: [reviewedById], references: [id])
-  revokedBy  User?          @relation("CareerRevoker", fields: [revokedById], references: [id])
-  evidence   EvidenceFile[]
-
-  @@index([workerId])
-  @@index([status])
-}
-
-/// Evidence file of exactly one workplace submission or one external career (a CHECK constraint in the
-/// migration enforces exactly one link). The original file name is not stored. deletedAt = logical
+/// Evidence file of exactly one workplace submission or one career application (a CHECK constraint in the
+/// migration enforces exactly one link; the stage 9 external-career link was removed 2026-11-27). The original file name is not stored. deletedAt = logical
 /// deletion (access blocked); purgedAt = physical deletion confirmed. The row and its SHA-256 stay.
 model EvidenceFile {
   id                    Int       @id @default(autoincrement())
   ownerId               Int
   workplaceSubmissionId Int?
-  careerId              Int?
+  careerApplicationId   Int?
   /// random name inside STORAGE_DIR/evidence: 32 hex digits + .pdf / .jpg / .png
   storageName           String    @unique
   mimeType              String
@@ -211,12 +179,206 @@ model EvidenceFile {
 
   owner               User                 @relation("EvidenceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   workplaceSubmission WorkplaceSubmission? @relation(fields: [workplaceSubmissionId], references: [id], onDelete: Cascade)
-  career              ExternalCareer?      @relation(fields: [careerId], references: [id], onDelete: Cascade)
+  careerApplication   CareerApplication?   @relation(fields: [careerApplicationId], references: [id], onDelete: Cascade)
 
   @@index([ownerId])
   @@index([workplaceSubmissionId])
-  @@index([careerId])
+  @@index([careerApplicationId])
   @@index([deletedAt, purgedAt])
+}
+
+/// Career credential application (DECISIONS.md §15.2): one PDF with the whole work history; an admin
+/// enters the careers (CareerItem) and approves or rejects. purgedAt = the temporary data (PDF, items,
+/// subject name) was deleted after the issuance was confirmed; the row stays as an audit record.
+enum CareerApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model CareerApplication {
+  id              Int                     @id @default(autoincrement())
+  workerId        Int
+  /// = workerId while PENDING, else null: one pending application per worker (CHECK in the migration)
+  pendingWorkerId Int?                    @unique
+  status          CareerApplicationStatus @default(PENDING)
+  /// name as written in the evidence, entered by the admin (temporary)
+  subjectName     String?
+  reviewedById    Int?
+  reviewedAt      DateTime?
+  rejectReason    String?
+  cancelledAt     DateTime?
+  purgedAt        DateTime?
+  createdAt       DateTime                @default(now())
+
+  worker     User                 @relation("ApplicationWorker", fields: [workerId], references: [id], onDelete: Cascade)
+  reviewedBy User?                @relation("ApplicationReviewer", fields: [reviewedById], references: [id])
+  items      CareerItem[]
+  evidence   EvidenceFile[]
+  issuances  CredentialIssuance[]
+
+  @@index([workerId])
+  @@index([status])
+}
+
+/// One workplace career entered by the admin (temporary; deleted with the application's other data).
+model CareerItem {
+  id               Int     @id @default(autoincrement())
+  applicationId    Int
+  /// 1..n, the order of the careers in the credential JSON
+  position         Int
+  workplaceName    String
+  /// 10 digits when the evidence shows it
+  businessNumber   String?
+  workCategoryCode Int
+  jobTitle         String?
+  /// "YYYY-MM" months with a work record, ascending, comma separated
+  verifiedMonths   String
+
+  application CareerApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@unique([applicationId, position])
+}
+
+/// The worker's file-encryption public key (P-256, uncompressed, base64url), registered with a signature
+/// of the linked wallet over the shared registration message. The private key never reaches the backend.
+model EncryptionKey {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @unique
+  publicKey String
+  signature String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// Issuance state (DECISIONS.md §15.6). PREPARED: files encrypted and on IPFS, waiting for the worker's
+/// consent; CONSENTED: consent verified, waiting for the admin's transaction; SUBMITTED: tx hash reported;
+/// CONFIRMED: receipt, event and credentialOf match (then the temporary data is purged); STALE: the
+/// on-chain credential changed before this one was registered; EXPIRED: the consent deadline passed
+/// without registration.
+enum IssuanceState {
+  PREPARED
+  CONSENTED
+  SUBMITTED
+  CONFIRMED
+  STALE
+  EXPIRED
+}
+
+model CredentialIssuance {
+  id               Int           @id @default(autoincrement())
+  applicationId    Int
+  workerId         Int
+  /// = workerId while PREPARED / CONSENTED / SUBMITTED: one open issuance per worker (CHECK in the migration)
+  activeWorkerId   Int?          @unique
+  state            IssuanceState @default(PREPARED)
+  /// checksum address of the worker wallet (SBT owner)
+  owner            String
+  /// existing token for an update / re-activation; null for a first issue until confirmed
+  tokenId          String?
+  /// on-chain version the issuance builds on (0 = first issue) and the version it registers
+  baseVersion      Int
+  targetVersion    Int
+  jsonCid          String
+  pdfCid           String
+  jsonHash         String
+  /// uint80 months as a decimal string (temporary)
+  months           String?
+  /// canonical credential JSON (temporary)
+  jsonPlain        String?
+  /// per-issuance random nonce for the PDF decryption proof (temporary)
+  proofNonce       String?
+  /// consent deadline (Unix seconds, chain time)
+  deadline         BigInt
+  consentSignature String?
+  consentedAt      DateTime?
+  txHash           String?
+  submittedAt      DateTime?
+  confirmedAt      DateTime?
+  confirmedBlock   Int?
+  /// IPFS objects of this issuance unpinned (expired / stale / superseded by a newer version)
+  unpinnedAt       DateTime?
+  purgedAt         DateTime?
+  note             String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  application CareerApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  worker      User              @relation(fields: [workerId], references: [id], onDelete: Restrict)
+
+  @@index([applicationId])
+  @@index([workerId])
+  @@index([state])
+}
+
+/// Reason of a CareerSBT revocation (DECISIONS.md §15.14). Kept off-chain only: the contract records that a
+/// credential was revoked, never why. ISSUANCE_ERROR = SlotIn's own issuance mistake (evidence fine);
+/// INVALID_EVIDENCE = evidence found false, forged or not the worker's; WORKER_REQUEST = the holder revoked
+/// their own credential (revokeByHolder, DECISIONS.md §16 E1; the only code of HOLDER revocations); OTHER =
+/// anything else (the details say what).
+enum RevokeReasonCode {
+  ISSUANCE_ERROR
+  INVALID_EVIDENCE
+  WORKER_REQUEST
+  OTHER
+}
+
+/// PREPARED: reason recorded, waiting for the revoke transaction; SUBMITTED: tx hash reported; CONFIRMED:
+/// receipt + CredentialRevoked event of exactly this version by the expected actor; STALE: the on-chain
+/// version moved before this revocation was registered; CANCELLED: withdrawn before it was sent.
+enum RevocationState {
+  PREPARED
+  SUBMITTED
+  CONFIRMED
+  STALE
+  CANCELLED
+}
+
+/// Who revokes (DECISIONS.md §16 E1): ADMIN = SlotIn admin, revoke() from the admin wallet; HOLDER = the
+/// worker gives up their own credential, revokeByHolder() (gas-sponsored), no admin approval.
+enum RevocationInitiator {
+  ADMIN
+  HOLDER
+}
+
+/// Off-chain record of a revocation with its reason. Readable only by admins and the credential's owner
+/// (the worker); other users and external verifiers see the on-chain status only.
+model CredentialRevocation {
+  id              Int              @id @default(autoincrement())
+  workerId        Int
+  /// checksum address of the SBT owner
+  owner           String
+  tokenId         String
+  /// on-chain version revoked (CAS) and the version the revocation registers (= expectedVersion + 1)
+  expectedVersion Int
+  revokedVersion  Int
+  initiator       RevocationInitiator @default(ADMIN)
+  reasonCode      RevokeReasonCode
+  /// required for ADMIN; optional for HOLDER (null = no reason given)
+  reasonDetail    String?
+  /// the admin who recorded it (ADMIN) or the worker themself (HOLDER)
+  requestedById   Int
+  state           RevocationState  @default(PREPARED)
+  /// while PREPARED / SUBMITTED: tokenId (ADMIN) or "holder:" + tokenId (HOLDER) — one open admin and one
+  /// open holder revocation per token (CHECK in the migration); the chain decides which one happens
+  activeTokenId   String?          @unique
+  txHash          String?
+  submittedAt     DateTime?
+  confirmedAt     DateTime?
+  confirmedBlock  Int?
+  cancelledAt     DateTime?
+  note            String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  worker      User @relation("RevocationWorker", fields: [workerId], references: [id], onDelete: Restrict)
+  requestedBy User @relation("RevocationAdmin", fields: [requestedById], references: [id], onDelete: Restrict)
+
+  @@index([workerId])
+  @@index([state])
 }
 
 /// Job posting: the off-chain original of the work terms and its link to the on-chain job.
@@ -241,9 +403,9 @@ model JobPosting {
   breakMinutes         Int?
   duties               String?
   externalMonthsMin    Int
+  /// copies of the hashed terms' qualification (the terms text is what counts; a difference = integrity error)
   slotinCountMin       Int
   qualificationCombine QualificationCombine
-  recentWorkWithinDays Int?
   /// link to the on-chain job (set once at activation). An on-chain job id belongs to one posting only.
   /// The creating transaction is NOT unique: a forwarder executeBatch (callable by anyone) can create
   /// several jobs in one transaction, so a posting is identified by its JobCreated event / job id.
@@ -285,8 +447,20 @@ model RelayRequest {
   forwarderNonce String
   deadline       BigInt
   status         RelayStatus @default(RECEIVED)
+  /// decoded call, e.g. "JobEscrow.acceptHire" (allow-list key)
+  functionName   String      @default("")
+  /// keccak256 of the signature: recognises a request that was already used (its digest changes with the nonce)
+  signatureHash  String      @default("")
+  /// the signed ForwardRequestData as JSON (public data: it is in the transaction input once sent); kept for
+  /// an explicit retry and for checking an unclear outcome
+  requestJson    String      @default("")
+  /// outer transaction limits used for the last attempt
+  gasLimit       String?
+  maxFeePerGas   String?
   attemptCount   Int         @default(0)
   txHash         String?
+  /// block of the receipt (screens refresh the chain state at or after it)
+  blockNumber    Int?
   gasUsed        String?
   gasCostWei     String?
   failureReason  String?
@@ -297,6 +471,16 @@ model RelayRequest {
 
   @@index([userId, requestedAt])
   @@index([status])
+  @@index([signatureHash])
+}
+
+/// Binds this database to exactly one CareerSBT deployment (single row, id = 1), like DeploymentBinding.
+model CareerContractBinding {
+  id              Int      @id @default(1)
+  chainId         Int
+  address         String
+  deployBlockHash String
+  boundAt         DateTime @default(now())
 }
 
 /// Binds this database to exactly one deployment (single row, id = 1). Set once on a new, empty

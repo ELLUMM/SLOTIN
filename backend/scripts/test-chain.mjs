@@ -57,7 +57,7 @@ try {
   const bin = (name) => path.join(root, "node_modules", ".bin", name);
   const migrate = spawnSync(bin("prisma"), ["migrate", "deploy"], { cwd: root, env, stdio: "inherit" });
   if (migrate.status !== 0) throw new Error("prisma migrate deploy failed");
-  const tests = spawnSync(bin("tsx"), ["--test", "--test-concurrency=1", "test/chain/*.test.ts"], { cwd: root, env, stdio: "inherit" });
+  const tests = spawnSync(bin("tsx"), ["--test", "--test-concurrency=1", ...(process.argv.length > 2 ? process.argv.slice(2) : ["test/chain/*.test.ts"])], { cwd: root, env, stdio: "inherit" });
   status = tests.status ?? 1;
 } catch (e) {
   console.error(e.message);

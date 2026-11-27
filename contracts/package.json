@@ -10,7 +10,10 @@
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
     "verify:local": "hardhat run scripts/verify-deployment.ts --network localhost",
     "smoke:local": "hardhat run scripts/smoke-local.ts --network localhost",
-    "gas:compare": "hardhat run scripts/gas-compare.ts"
+    "gas:compare": "hardhat run scripts/gas-compare.ts",
+    "gas:career": "hardhat run scripts/gas-career.ts",
+    "deploy:career:local": "hardhat run scripts/deploy-career.ts --network localhost",
+    "verify:career:local": "hardhat run scripts/verify-career.ts --network localhost"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox-mocha-ethers": "^4.0.0",

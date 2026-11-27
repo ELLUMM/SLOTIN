@@ -58,7 +58,9 @@ describe("config/env", () => {
   });
 
   it("sepolia: requires a dedicated key, refuses public Hardhat keys and account indexes", () => {
-    const sepolia = { ...LOCAL, CHAIN_NETWORK: "sepolia", RELAYER_ACCOUNT_INDEX: undefined, RPC_URL: "https://rpc.example/key123" };
+    const sepolia = { ...LOCAL, CHAIN_NETWORK: "sepolia", RELAYER_ACCOUNT_INDEX: undefined, RPC_URL: "https://rpc.example/key123", CAREER_DEPLOYMENT_FILE: "../contracts/deployments/sepolia.career.json" };
+    // the CareerSBT record has no default outside localhost
+    assert.match(problemsOf({ ...sepolia, CAREER_DEPLOYMENT_FILE: undefined, RELAYER_PRIVATE_KEY: DEDICATED_KEY }), /CAREER_DEPLOYMENT_FILE: required outside localhost/);
     assert.match(problemsOf(sepolia), /RELAYER_PRIVATE_KEY: required/);
     assert.match(
       problemsOf({ ...sepolia, RELAYER_PRIVATE_KEY: PUBLICISED.privateKey }, [...PUBLIC_HARDHAT_ADDRESSES, PUBLICISED.address]),
@@ -76,5 +78,15 @@ describe("config/env", () => {
 
   it("treats empty values as unset", () => {
     assert.deepEqual(loadEnv({ ...LOCAL, RELAYER_PRIVATE_KEY: "" }).relayer, { kind: "node-account", index: 19 });
+  });
+
+  it("confirmations: 1 on localhost, 2 on sepolia by default; both configurable", () => {
+    const local = loadEnv(LOCAL);
+    assert.deepEqual([local.chainConfirmations, local.career.confirmations], [1, 1]);
+    const sepolia = loadEnv({ ...LOCAL, CHAIN_NETWORK: "sepolia", RELAYER_ACCOUNT_INDEX: undefined, RPC_URL: "https://rpc.example/key123", CAREER_DEPLOYMENT_FILE: "../contracts/deployments/sepolia.career.json", RELAYER_PRIVATE_KEY: DEDICATED_KEY });
+    assert.deepEqual([sepolia.chainConfirmations, sepolia.career.confirmations], [2, 2]);
+    const custom = loadEnv({ ...LOCAL, CHAIN_CONFIRMATIONS: "3", CAREER_CONFIRMATIONS: "4" });
+    assert.deepEqual([custom.chainConfirmations, custom.career.confirmations], [3, 4]);
+    assert.match(problemsOf({ ...LOCAL, CHAIN_CONFIRMATIONS: "0" }), /CHAIN_CONFIRMATIONS/);
   });
 });

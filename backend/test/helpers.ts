@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import type { JobChain } from "../src/chain/jobs.ts";
+import { unavailableJobs } from "./job-helpers.ts";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -6,12 +8,13 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { JsonRpcProvider } from "ethers";
 import type { DeploymentRecord } from "../../shared/deployment/verify.ts";
-import { createApp } from "../src/app.ts";
+import { type AppDeps, createApp } from "../src/app.ts";
 import { loadDeploymentRecord } from "../src/chain/deployment.ts";
 import { BACKEND_ROOT, type Env, loadEnv, PUBLIC_HARDHAT_ADDRESSES, resolveSqliteUrl } from "../src/config/env.js";
 import type { EmployerRoles } from "../src/chain/employer-roles.js";
 import { createDb, type Db } from "../src/db/client.js";
 import { EvidenceStore } from "../src/storage/evidence.js";
+import { type TestCareer, testCareer } from "./career-helpers.ts";
 
 /** The only database tests may write to or clear: backend/data/test.db. */
 export const TEST_DATABASE_FILE = path.join(BACKEND_ROOT, "data", "test.db");
@@ -65,11 +68,16 @@ export async function requireLocalNode(): Promise<JsonRpcProvider> {
 /** Empties every table of the test database (a brand-new database for binding tests). */
 export async function emptyTestDb(url: string = TEST_DATABASE_URL): Promise<Db> {
   const db = createDb(assertTestDatabaseUrl(url)); // checked again before connecting / deleting
+  await db.credentialRevocation.deleteMany();
+  await db.credentialIssuance.deleteMany();
+  await db.careerItem.deleteMany();
+  await db.encryptionKey.deleteMany();
   await db.relayRequest.deleteMany();
   await db.application.deleteMany();
   await db.jobPosting.deleteMany();
   await db.evidenceFile.deleteMany();
-  await db.externalCareer.deleteMany();
+  await db.careerApplication.deleteMany();
+  await db.careerContractBinding.deleteMany();
   await db.workplace.updateMany({ data: { approvedSubmissionId: null, approvedBusinessNumber: null } });
   await db.workplaceSubmission.deleteMany();
   await db.workplace.deleteMany();
@@ -137,7 +145,7 @@ export interface TestApi {
  */
 export async function startTestApi(
   db: Db,
-  opts: { env?: Env; record?: DeploymentRecord; relayerAddress?: string; roles?: EmployerRoles; log?: (m: string, d: unknown) => void } = {},
+  opts: { env?: Env; record?: DeploymentRecord; relayerAddress?: string; roles?: EmployerRoles; career?: TestCareer; jobs?: JobChain; relay?: AppDeps["relay"]; history?: AppDeps["history"]; network?: AppDeps["network"]; log?: (m: string, d: unknown) => void } = {},
 ): Promise<TestApi> {
   const env = opts.env ?? localEnv();
   const record = opts.record ?? (await loadDeploymentRecord(env.deploymentFile));
@@ -145,7 +153,7 @@ export async function startTestApi(
   const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), "slotin-evidence-test-"));
   const store = new EvidenceStore(storageRoot);
   const app = createApp({
-    network: "localhost",
+    network: opts.network ?? "localhost",
     record,
     provider: { getBlock: () => Promise.reject(new Error("not used")) },
     signatureTtlSeconds: env.signatureTtlSeconds,
@@ -153,7 +161,11 @@ export async function startTestApi(
     auth: env.auth,
     relayerAddress: opts.relayerAddress ?? PUBLIC_HARDHAT_ADDRESSES[19],
     roles: opts.roles ?? unavailableRoles,
+    jobs: opts.jobs ?? unavailableJobs,
     store,
+    career: opts.career ?? testCareer(),
+    ...(opts.relay === undefined ? {} : { relay: opts.relay }),
+    ...(opts.history === undefined ? {} : { history: opts.history }),
     now: () => clock.now,
     log: opts.log ?? (() => {}),
   });

@@ -34,7 +34,7 @@ async function hasServiceData(db: Db) {
   const counts = await Promise.all([
     db.user.count(),
     db.workplace.count(),
-    db.externalCareer.count(),
+    db.careerApplication.count(),
     db.jobPosting.count(),
     db.application.count(),
     db.relayRequest.count(),

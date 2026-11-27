@@ -83,6 +83,7 @@ describe("startup checks against the local node and the current deployment recor
       CHAIN_NETWORK: "sepolia",
       RELAYER_ACCOUNT_INDEX: undefined,
       RELAYER_PRIVATE_KEY: Wallet.createRandom().privateKey, // generated at run time
+      CAREER_DEPLOYMENT_FILE: "../contracts/deployments/localhost.career.json",
     });
     await assert.rejects(runStartupChecks(sepolia, provider, record, db), (e: unknown) =>
       failedNames(e).includes("configured network"),
