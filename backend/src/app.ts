@@ -32,6 +32,7 @@ import type { AuthConfig, ChainNetwork } from "./config/env.js";
 import type { Db } from "./db/client.js";
 import { getLatestBlockTime, type BlockSource } from "./chain/time.js";
 import { errorHandler, notFound } from "./http/errors.js";
+import { securityHeaders } from "./http/security-headers.js";
 import { walletRoutes } from "./wallet/routes.js";
 
 export interface AppDeps {
@@ -112,6 +113,7 @@ export function publicConfig(deps: Pick<AppDeps, "network" | "record" | "signatu
 export function createApp(deps: AppDeps) {
   const app = express();
   app.disable("x-powered-by");
+  app.use(securityHeaders()); // first: also on 404, JSON parse errors and other error responses
   app.use(express.json({ limit: "100kb" }));
 
   const config = publicConfig(deps);

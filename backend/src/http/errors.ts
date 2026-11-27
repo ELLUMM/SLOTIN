@@ -31,9 +31,18 @@ export function errorHandler(log: (message: string, error: unknown) => void) {
       res.status(503).json({ error: { code: "CHAIN_UNAVAILABLE", message: "The blockchain node is not reachable" } });
       return;
     }
-    const e = err as { type?: string; status?: number };
+    const e = err as { type?: string; status?: number; expose?: boolean };
     if (e?.type === "entity.parse.failed") {
       res.status(400).json({ error: { code: "INVALID_JSON", message: "Request body is not valid JSON" } });
+      return;
+    }
+    if (e?.type === "entity.too.large") {
+      res.status(413).json({ error: { code: "PAYLOAD_TOO_LARGE", message: "Request body is too large" } });
+      return;
+    }
+    // other body-parser client errors (unsupported charset / encoding, aborted request): their status, no details
+    if (e?.expose === true && typeof e.status === "number" && e.status >= 400 && e.status < 500) {
+      res.status(e.status).json({ error: { code: "BAD_REQUEST", message: "The request body could not be read" } });
       return;
     }
     log("unhandled error", err);

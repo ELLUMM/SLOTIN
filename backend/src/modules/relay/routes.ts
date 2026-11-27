@@ -44,7 +44,7 @@ import { AppError } from "../../http/errors.js";
 import { idParam, isUniqueViolation, notFound, parse, type ReviewDeps } from "../common.js";
 import type { PostingDeps } from "../postings/routes.js";
 import { checkAccept, checkApprove, checkCreateJob, checkHire } from "../postings/relay-checks.js";
-import { decodeAllowed, decodeRevert, type DecodedCall, RELAY_RULES, type RelayContracts } from "./policy.js";
+import { decodeAllowed, decodeRevert, type DecodedCall, isSponsoredRole, RELAY_RULES, type RelayContracts } from "./policy.js";
 
 export interface RelayDeps extends ReviewDeps {
   net: RelayNetwork;
@@ -152,6 +152,8 @@ export function relayService(deps: RelayDeps) {
 
   /** Checks 1-4 (no state change). */
   async function validate(user: User, req: ForwardRequest): Promise<DecodedCall> {
+    // admin accounts are never sponsored (faucet included); checked before anything else is read
+    if (!isSponsoredRole(user.role)) throw relayError(403, "RELAY_NOT_ALLOWED", "Admin accounts are not gas-sponsored; send admin transactions from your own wallet");
     if (user.walletAddress === null || getAddress(req.from) !== getAddress(user.walletAddress)) {
       throw relayError(403, "RELAY_FROM_MISMATCH", "request.from must be your linked wallet");
     }

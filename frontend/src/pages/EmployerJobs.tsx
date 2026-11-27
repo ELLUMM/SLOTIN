@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { useSession } from "../App.tsx";
 import { WalletBanner } from "../components/WalletBanner.tsx";
 import { faucetBlockedReason, RelayLimitsPanel, useRelayLimits } from "../components/RelayLimits.tsx";
+import { faucetOffered } from "../lib/relay-state.ts";
 import { api, appConfig } from "../lib/api.ts";
 import { CATEGORY, conditionText, escrowIface, fmtTime, JOB_STATUS, type Posting, type Qualification, tokenIface } from "../lib/jobs.ts";
 import { QualificationView } from "../components/QualificationView.tsx";
@@ -174,10 +175,14 @@ export function EmployerJobs() {
       <section>
         <h2>공고 작성</h2>
         <span style={{ float: "right" }}>
-          <button onClick={faucet} disabled={faucetBlockedReason(relayLimits) !== null} title={faucetBlockedReason(relayLimits) ?? ""}>
-            테스트 토큰 받기
-          </button>
-          {faucetBlockedReason(relayLimits) && <span className="muted"> {faucetBlockedReason(relayLimits)}</span>}
+          {faucetOffered(user?.role) && (
+            <>
+              <button onClick={faucet} disabled={faucetBlockedReason(relayLimits) !== null} title={faucetBlockedReason(relayLimits) ?? ""}>
+                테스트 토큰 받기
+              </button>
+              {faucetBlockedReason(relayLimits) && <span className="muted"> {faucetBlockedReason(relayLimits)}</span>}
+            </>
+          )}
         </span>
         <RelayLimitsPanel limits={relayLimits} />
         {pendingApproval && (

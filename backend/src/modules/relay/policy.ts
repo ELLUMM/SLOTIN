@@ -19,6 +19,14 @@ export type RelayTarget = "JobEscrow" | "MockToken" | "CareerSBT";
 export type RelayKind = "general" | "faucet" | "payout";
 export type RelayRole = "EMPLOYER" | "WORKER" | "ANY";
 
+/**
+ * Accounts that may be gas-sponsored at all (DECISIONS.md §16, 2026-11-28): workers and employers. "ANY" in a
+ * rule means either of them, never ADMIN — admin transactions are sent directly from the admin's own wallet,
+ * and the admin gets no sponsored faucet either.
+ */
+export const SPONSORED_ROLES: readonly string[] = ["WORKER", "EMPLOYER"];
+export const isSponsoredRole = (role: string) => SPONSORED_ROLES.includes(role);
+
 export interface RelayRule {
   target: RelayTarget;
   fn: string;

@@ -10,6 +10,14 @@
  *   - AccountScopedCache: per-account cache whose results from an older account / session are dropped.
  */
 
+/**
+ * Whether the screens offer the sponsored faucet to this role: workers and employers only. Admin accounts
+ * are never gas-sponsored (the backend refuses them as well, DECISIONS.md §16 2026-11-28).
+ */
+export function faucetOffered(role: string | undefined): boolean {
+  return role === "WORKER" || role === "EMPLOYER";
+}
+
 /** Unix seconds: max(latest block time, now) + ttl. */
 export function signatureDeadline(latestBlockTime: number, nowMs: number, ttlSeconds: number): bigint {
   const now = Math.floor(nowMs / 1000);

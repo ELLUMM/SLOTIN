@@ -131,6 +131,8 @@ export function fakeRoles(admin: string, employers: string[] = []): FakeRoles {
 
 export interface TestApi {
   base: string;
+  /** the Express app (route enumeration in the security tests) */
+  app: ReturnType<typeof createApp>;
   /** private evidence storage of this app (a fresh temporary directory, removed on close) */
   store: EvidenceStore;
   /** server clock in ms used by the app; tests move it forward */
@@ -174,6 +176,7 @@ export async function startTestApi(
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     base,
+    app,
     store,
     clock,
     async request(method, path, body, headers = {}) {

@@ -11,5 +11,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "test", "prisma.config.ts", "../shared"]
+  "include": ["src", "test", "scripts", "prisma.config.ts", "../shared"]
 }

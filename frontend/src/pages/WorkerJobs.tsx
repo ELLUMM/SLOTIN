@@ -11,6 +11,7 @@ import { parseCanonicalTerms } from "../../../shared/terms/terms.ts";
 import { useSession } from "../App.tsx";
 import { WalletBanner } from "../components/WalletBanner.tsx";
 import { faucetBlockedReason, RelayLimitsPanel, useRelayLimits } from "../components/RelayLimits.tsx";
+import { faucetOffered } from "../lib/relay-state.ts";
 import { api, appConfig } from "../lib/api.ts";
 import { CATEGORY, conditionText, fmtTime, JOB_STATUS, type Posting, type Qualification, tokenIface } from "../lib/jobs.ts";
 import { QualificationView } from "../components/QualificationView.tsx";
@@ -81,10 +82,14 @@ export function WorkerJobs() {
         <h2>모집 중인 공고</h2>
         <p className="muted">테스트 토큰 잔액: {balance || "-"} SLOT · 지원 조건은 공고 업종의 경력증명(SBT) 인정 개월 수이며, 철회된 경력증명으로는 지원할 수 없습니다.</p>
         <button onClick={() => say(refresh())}>새로고침</button>
-        <button onClick={faucet} disabled={faucetBlockedReason(relayLimits) !== null} title={faucetBlockedReason(relayLimits) ?? ""}>
-          테스트 토큰 받기
-        </button>
-        {faucetBlockedReason(relayLimits) && <span className="muted"> {faucetBlockedReason(relayLimits)}</span>}
+        {faucetOffered(user?.role) && (
+          <>
+            <button onClick={faucet} disabled={faucetBlockedReason(relayLimits) !== null} title={faucetBlockedReason(relayLimits) ?? ""}>
+              테스트 토큰 받기
+            </button>
+            {faucetBlockedReason(relayLimits) && <span className="muted"> {faucetBlockedReason(relayLimits)}</span>}
+          </>
+        )}
         <RelayLimitsPanel limits={relayLimits} />
         <ul>
           {postings.map((p) => (
