@@ -24,7 +24,40 @@ interface Item {
   workCategoryCode: number;
   jobTitle: string;
   verifiedMonths: string;
+  /** where an automatically filled category came from (cleared when the admin picks one) */
+  auto?: CategorySource;
 }
+type CategorySource = "LLM" | "UNDETERMINED" | "NOT_SENT" | "UNCLASSIFIED";
+/** POST /admin/career-applications/:id/extract (read only on the server) */
+interface CareerDraft {
+  subjectName: string | null;
+  careers: { workplaceName: string; businessNumber: string | null; workCategoryCode: number | null; verifiedMonths: string[]; categorySource: CategorySource }[];
+  classification: { status: string; model: string | null; sent: number; notSent: number };
+  warnings: { code: string; count: number }[];
+}
+const CATEGORY_HINT: Record<CategorySource, string> = {
+  LLM: "자동 분류(LLM) · 확인 후 저장",
+  UNDETERMINED: "사업장명으로 업종을 판단할 수 없음 · 직접 선택",
+  NOT_SENT: "개인정보 의심으로 외부 분류에서 제외 · 직접 선택",
+  UNCLASSIFIED: "자동 분류되지 않음 · 직접 선택",
+};
+const CLASSIFICATION_NOTE: Record<string, string> = {
+  DISABLED: "업종 자동 분류가 꺼져 있습니다(API 키 없음).",
+  QUOTA_EXCEEDED: "LLM 무료 사용량을 초과해 업종을 분류하지 못했습니다.",
+  FAILED: "LLM 호출에 실패해 업종을 분류하지 못했습니다.",
+  TIMEOUT: "LLM 응답 시간이 초과되어 업종을 분류하지 못했습니다.",
+  INVALID_RESPONSE: "LLM 응답이 올바르지 않아 업종을 분류하지 못했습니다.",
+};
+const WARNING_NOTE: Record<string, string> = {
+  UNASSIGNED_ROWS: "사업장 또는 연월을 확인할 수 없어 반영하지 않은 행",
+  MONTH_EXCLUDED: "형식이 맞지 않거나 미래인 연월",
+  INVALID_BUSINESS_NUMBER: "유효하지 않아 비워 둔 사업자등록번호",
+  AMBIGUOUS_WORKPLACE: "이름은 같지만 다른 사업장으로 남겨 둔 경우",
+  NAME_VARIANTS: "같은 번호에 사업장명이 여러 개인 사업장",
+  TOO_MANY_WORKPLACES: "개수 제한(100)을 넘어 제외한 사업장",
+  TOO_MANY_MONTHS: "연월 수 제한을 넘은 사업장",
+  ROW_COUNT_MISMATCH: "문서에 적힌 이력 수와 읽은 행 수의 차이",
+};
 interface Application {
   id: number;
   workerId: number;
@@ -137,6 +170,36 @@ export function AdminCareer() {
     };
   };
   const setItem = (k: number, patch: Partial<Item>) => setItems(items.map((x, j) => (j === k ? { ...x, ...patch } : x)));
+  /** fills the form from the evidence PDF (server: read only); the admin reviews and saves explicitly */
+  const extract = () =>
+    current &&
+    act(async () => {
+      const filled = subjectName.trim() !== "" || items.some((i) => i.workplaceName.trim() !== "" || i.businessNumber.trim() !== "" || i.jobTitle.trim() !== "" || i.verifiedMonths.trim() !== "" || i.workCategoryCode > 0);
+      if (filled && !confirm("입력한 성명과 경력 항목을 자동 추출 결과로 바꿉니다. 계속할까요?")) return;
+      const { draft } = await api<{ draft: CareerDraft }>("POST", `/admin/career-applications/${current.id}/extract`, {});
+      setSubjectName(draft.subjectName ?? "");
+      setItems(
+        draft.careers.length === 0
+          ? [emptyItem()]
+          : draft.careers.map((c) => ({
+              workplaceName: c.workplaceName,
+              businessNumber: c.businessNumber ?? "",
+              workCategoryCode: c.workCategoryCode ?? 0,
+              jobTitle: "",
+              verifiedMonths: c.verifiedMonths.join(", "),
+              auto: c.categorySource,
+            })),
+      );
+      setCross(false);
+      const pick = draft.careers.filter((c) => c.workCategoryCode === null).length;
+      const notes = [
+        `사업장 ${draft.careers.length}곳을 추출했습니다${draft.careers.length > 0 ? ` (업종 자동 분류 ${draft.careers.length - pick}곳, 직접 선택 필요 ${pick}곳)` : ""}.`,
+        CLASSIFICATION_NOTE[draft.classification.status] ?? "",
+        ...draft.warnings.map((w) => `${WARNING_NOTE[w.code] ?? w.code} ${w.count}건`),
+        "원본 PDF와 비교해 확인한 뒤 저장하세요.",
+      ].filter(Boolean);
+      setMsg(notes.join(" "));
+    });
   const save = () =>
     current &&
     act(async () => {
@@ -151,9 +214,13 @@ export function AdminCareer() {
       if (!confirm(`이 내용으로 저장 후 승인합니다.\n업종별 인정 개월 수: ${m.map((x, i) => `${CATEGORY[i]} ${x}`).join(" / ")}`)) return;
       await api("PUT", `/admin/career-applications/${current.id}/items`, itemsBody());
       // the approval also prepares the issuance; a failed preparation keeps the approval
-      const r = await api<{ preparation: { prepared: true } | { prepared: false; code: string; message: string } }>("POST", `/admin/career-applications/${current.id}/approve`, {});
+      const r = await api<{ preparation?: { prepared: true } | { prepared: false; code: string; message: string } }>("POST", `/admin/career-applications/${current.id}/approve`, {});
       await refresh();
-      if (r.preparation.prepared) {
+      if (r.preparation === undefined) {
+        // the approval succeeded but the server did not report a preparation (e.g. a backend started before this change)
+        await select(current.id);
+        setMsg('승인했습니다. 서버가 발급 준비 결과를 알려 주지 않았습니다. "다시 준비"를 누르세요.');
+      } else if (r.preparation.prepared) {
         setPrepError(({ [current.id]: _, ...rest }) => rest);
         setCurrent(null);
         setMsg("저장 후 승인하고 발급을 준비했습니다 (근로자 동의 대기).");
@@ -280,7 +347,14 @@ export function AdminCareer() {
                 성명 (증빙 기재)
                 <input value={subjectName} disabled={current.status !== "PENDING"} onChange={(e) => setSubjectName(e.target.value)} />
               </label>
-              <h3>경력 항목</h3>
+              <div className="row">
+                <h3>경력 항목</h3>
+                {current.status === "PENDING" && (
+                  <button type="button" className="btn small" disabled={busy || current.evidence.every((f) => f.deletedAt !== null)} onClick={extract}>
+                    자동 경력 추출 (LLM)
+                  </button>
+                )}
+              </div>
               {items.map((it, k) => (
                 <div key={k} className="soft">
                   <div className="grid2">
@@ -294,7 +368,7 @@ export function AdminCareer() {
                     </label>
                     <label className="field">
                       업종
-                      <select value={it.workCategoryCode} disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { workCategoryCode: Number(e.target.value) })}>
+                      <select value={it.workCategoryCode} disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { workCategoryCode: Number(e.target.value), auto: undefined })}>
                         <option value={0}>업종 선택</option>
                         {CATEGORY.map((c, j) => (
                           <option key={j} value={j + 1}>
@@ -302,6 +376,7 @@ export function AdminCareer() {
                           </option>
                         ))}
                       </select>
+                      {it.auto && <span className={`hint ${it.auto === "LLM" ? "" : "orange"}`}>{CATEGORY_HINT[it.auto]}</span>}
                     </label>
                     <label className="field">
                       직무 (선택)

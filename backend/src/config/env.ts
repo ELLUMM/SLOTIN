@@ -108,6 +108,15 @@ const schema = (publicAddresses: readonly string[]) => z
     /** platform spend cap per rolling 24 h in ETH (sum of the worst case of pending + actual cost of sent requests) */
     RELAY_DAILY_BUDGET_ETH: z.string().regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$/, "must be a decimal ETH amount").default("0.5"),
     RELAY_RECEIPT_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(120),
+    // --- career PDF extraction (admin review aid, 2026-11-29); only workplace names go to the LLM ---
+    /** Gemini API key (backend .env only, never logged); unset = extraction without category classification */
+    GEMINI_API_KEY: z.string().min(20).optional(),
+    /** Gemini model id (free tier; never switched to a paid model automatically) */
+    GEMINI_MODEL: z.string().regex(/^[a-z0-9][a-z0-9.-]{2,80}$/, "must be a Gemini model id").default("gemini-3.1-flash-lite"),
+    /** timeout of one classification request */
+    LLM_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(20),
+    /** extraction requests per admin per rate-limit window */
+    EXTRACT_ADMIN_LIMIT: z.coerce.number().int().min(1).default(30),
   })
   .superRefine((v, ctx) => {
     if (v.IPFS_STORE === "pinata") {
@@ -200,6 +209,17 @@ export interface Env {
   relay: RelayConfig;
   /** trade history reads (IMPLEMENTATION_PLAN B): eth_getLogs block range per request, 0 = no limit */
   logChunkBlocks: number;
+  extraction: ExtractionConfig;
+}
+
+/** Career PDF extraction (admin review aid): optional workplace-name classification by an LLM. */
+export interface ExtractionConfig {
+  /** Gemini API key; undefined = no classification (never logged or returned) */
+  geminiApiKey?: string;
+  geminiModel: string;
+  llmTimeoutMs: number;
+  /** extraction requests per admin per rate-limit window */
+  adminLimit: number;
 }
 
 /** Gas sponsoring limits (DECISIONS.md §9-9, §16). */
@@ -316,6 +336,12 @@ export function loadEnv(
       confirmations: v.CAREER_CONFIRMATIONS ?? (v.CHAIN_NETWORK === "sepolia" ? 2 : 1),
       approvedRetentionDays: v.APPROVED_RETENTION_DAYS,
       reconcileSeconds: v.CAREER_RECONCILE_SECONDS,
+    },
+    extraction: {
+      geminiApiKey: v.GEMINI_API_KEY,
+      geminiModel: v.GEMINI_MODEL,
+      llmTimeoutMs: v.LLM_TIMEOUT_SECONDS * 1000,
+      adminLimit: v.EXTRACT_ADMIN_LIMIT,
     },
   };
 }

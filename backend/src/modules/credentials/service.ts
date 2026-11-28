@@ -19,6 +19,8 @@
  *   - no transaction is ever sent or re-sent by the backend
  */
 import fs from "node:fs/promises";
+import type { WindowCounter } from "../../auth/rate-limit.js";
+import type { ExtractionDeps } from "./extract/index.js";
 import { getAddress, keccak256, verifyTypedData } from "ethers";
 import {
   buildCredential,
@@ -50,6 +52,8 @@ export interface CredentialDeps extends ReviewDeps {
   confirmations: number;
   /** temporary data of an approved application that was never issued is purged after this many days */
   approvedRetentionDays: number;
+  /** career extraction (admin review aid); the route answers 503 without it */
+  extraction?: ExtractionDeps & { limit: WindowCounter };
 }
 
 /** What the reconciler and purge need (also run from the server's periodic job). */

@@ -38,6 +38,7 @@ const PATTERNS = [
   ["secret env assignment", /^\s*(JWT_SECRET|PINATA_JWT|RELAYER_PRIVATE_KEY|SEED_PASSWORD|ADMIN_PASSWORD|[A-Z_]*API_KEY|[A-Z_]*_SECRET)\s*=\s*(?!["']?<)(?!\s*$)["']?[^\s"'#]{8,}/gm],
   ["RPC URL with key", /https:\/\/[a-z0-9.-]*(infura\.io\/v3|alchemy\.com\/v2|quiknode\.pro|ankr\.com\/[a-z_]+)\/[A-Za-z0-9_-]{16,}/g],
   ["AWS access key", /AKIA[0-9A-Z]{16}/g],
+  ["Google API key", /AIza[0-9A-Za-z_-]{35}/g],
   ["mnemonic assignment", /(mnemonic|seed[_ ]?phrase)["']?\s*[:=]\s*["'][a-z]+( [a-z]+){11,23}["']/gi],
 ];
 const SECRET_KEYS = /^(JWT_SECRET|PINATA_JWT|RELAYER_PRIVATE_KEY|SEED_PASSWORD|ADMIN_PASSWORD|DEPLOYER_PRIVATE_KEY|[A-Z_]*API_KEY|[A-Z_]*_SECRET|[A-Z_]*PRIVATE_KEY|[A-Z_]*MNEMONIC|[A-Z_]*TOKEN)$/;

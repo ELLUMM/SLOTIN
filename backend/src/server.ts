@@ -9,6 +9,7 @@ import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/c
 import { Contract, JsonRpcProvider } from "ethers";
 import { createApp } from "./app.js";
 import { type Env, loadEnv } from "./config/env.js";
+import { geminiClassifier } from "./modules/credentials/extract/classifier.js";
 import { loadDeploymentRecord } from "./chain/deployment.js";
 import { runStartupChecks, type StartupReport } from "./chain/startup.js";
 import { ethersCareerChain } from "./chain/career.js";
@@ -61,7 +62,16 @@ export async function startServer(env: Env, log: (line: string) => void = consol
       consentTtlSeconds: env.career.consentTtlSeconds,
       confirmations: env.career.confirmations,
       approvedRetentionDays: env.career.approvedRetentionDays,
+      // career PDF extraction: names-only classification when a Gemini key is set (the key is never logged)
+      extraction: {
+        classifier:
+          env.extraction.geminiApiKey === undefined
+            ? null
+            : geminiClassifier({ apiKey: env.extraction.geminiApiKey, model: env.extraction.geminiModel, timeoutMs: env.extraction.llmTimeoutMs }),
+        adminLimit: env.extraction.adminLimit,
+      },
     };
+    log(`Career extraction: ${career.extraction.classifier === null ? "no category classification (GEMINI_API_KEY not set)" : `workplace-name classification with ${env.extraction.geminiModel}`}`);
     const store = new EvidenceStore(env.storageDir);
 
     const escrow = new Contract(record.contracts.JobEscrow.address, record.contracts.JobEscrow.abi as never, provider);

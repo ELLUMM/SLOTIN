@@ -11,7 +11,7 @@ import { useNavigate } from "react-router";
 import { restoreKeyBackup, type KeyPair } from "../../../shared/career/container.ts";
 import { fetchFromGateways, verifyOwnCredential, type WalletResult } from "../../../shared/career/verify.ts";
 import { useSession } from "../App.tsx";
-import { Card, PageTitle, Tag } from "../components/ui.tsx";
+import { Card, CheckList, PageTitle, Tag } from "../components/ui.tsx";
 import type { CareerSummaryData } from "../components/worker.tsx";
 import { api } from "../lib/api.ts";
 import { careerReader, GATEWAYS, TRUST } from "../lib/career-chain.ts";
@@ -294,17 +294,7 @@ export function CareerWallet() {
                   )}
                 </>
               )}
-              <ul className="checks">
-                {result.checks.map((c, i) => (
-                  <li key={i}>
-                    <span>
-                      {c.name}
-                      {c.detail && <span className="muted small"> ({c.detail})</span>}
-                    </span>
-                    <b className={c.ok ? "ok" : "fail"}>{c.ok ? "통과" : "실패"}</b>
-                  </li>
-                ))}
-              </ul>
+              <CheckList checks={result.checks} okLabel="통과" failLabel="실패" okTone="ok" />
             </div>
           )}
           <p className="muted small gap-top">

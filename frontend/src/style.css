@@ -233,7 +233,11 @@ button.metric:hover { border-color: #b7c8ff; }
 
 /* verification checks */
 .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; list-style: none; padding: 0; margin: 0; }
-.checks li { background: #f3f4f6; border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.checks li { background: #f3f4f6; border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; font-size: 14px; min-width: 0; }
+.checks .check-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.checks .check-name { overflow-wrap: anywhere; }
+.checks .check-detail { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.checks li > b { flex: 0 0 auto; white-space: nowrap; }
 .verify-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 28px; background: #f3f4f6; padding: 16px 20px; border-radius: 10px; margin-top: 15px; }
 
 /* modal */

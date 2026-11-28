@@ -11,6 +11,8 @@ import { decryptFile, exportPublicKey, generateWorkerKeyPair, type KeyPair, lock
 import { CONSENT_DOMAIN, CONSENT_TYPES, domainFor, encryptionKeyMessage, NO_PREVIOUS_KEY } from "../../shared/career/typed-data.ts";
 import type { CareerDeploymentRecord } from "../../shared/deployment/career.ts";
 import type { CareerChain, OnchainCredential, ReceiptInfo, Registration, Revocation } from "../src/chain/career.ts";
+import type { WorkplaceClassifier } from "../src/modules/credentials/extract/classifier.ts";
+import type { StatementParser } from "../src/modules/credentials/extract/statement.ts";
 import { MemoryCidStore } from "../src/storage/ipfs.ts";
 
 export const hpke = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
@@ -237,6 +239,8 @@ export interface TestCareer {
   consentTtlSeconds: number;
   confirmations: number;
   approvedRetentionDays: number;
+  /** career PDF extraction (classifier / parsers injected by tests) */
+  extraction?: { classifier: WorkplaceClassifier | null; parsers?: readonly StatementParser[]; adminLimit?: number };
 }
 
 /** AppDeps.career for test apps (fake chain owned by `owner`, or an unreachable chain by default). */

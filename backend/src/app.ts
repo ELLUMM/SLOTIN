@@ -14,6 +14,8 @@ import type { HpkeSuite } from "../../shared/career/container.js";
 import type { CareerDeploymentRecord } from "../../shared/deployment/career.js";
 import type { CareerChain } from "./chain/career.js";
 import type { ReviewDeps } from "./modules/common.js";
+import type { WorkplaceClassifier } from "./modules/credentials/extract/classifier.js";
+import { STATEMENT_PARSERS, type StatementParser } from "./modules/credentials/extract/statement.js";
 import { credentialRoutes } from "./modules/credentials/routes.js";
 import { revocationRoutes } from "./modules/credentials/revocations.js";
 import { postingRoutes } from "./modules/postings/routes.js";
@@ -63,6 +65,8 @@ export interface AppDeps {
     consentTtlSeconds: number;
     confirmations: number;
     approvedRetentionDays: number;
+    /** career PDF extraction: workplace-name classifier (null = none) and form parsers; defaults: none / registered */
+    extraction?: { classifier: WorkplaceClassifier | null; parsers?: readonly StatementParser[]; adminLimit?: number };
   };
   /** gas sponsoring (DECISIONS.md §9-9, §16 F); POST /relay is mounted only when set */
   relay?: { net: RelayNetwork; limits: RelayConfig };
@@ -171,6 +175,12 @@ export function createApp(deps: AppDeps) {
     consentTtlSeconds: deps.career.consentTtlSeconds,
     confirmations: deps.career.confirmations,
     approvedRetentionDays: deps.career.approvedRetentionDays,
+    extraction: {
+      classifier: deps.career.extraction?.classifier ?? null,
+      parsers: deps.career.extraction?.parsers ?? STATEMENT_PARSERS,
+      now,
+      limit: new WindowCounter(deps.career.extraction?.adminLimit ?? 30, auth.rateLimit.windowSeconds * 1000, now),
+    },
   };
   app.use(credentialRoutes(credentialDeps));
   app.use(revocationRoutes(credentialDeps));

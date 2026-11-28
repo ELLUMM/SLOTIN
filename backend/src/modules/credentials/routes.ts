@@ -18,6 +18,7 @@
  *   PUT  /admin/career-applications/:id/items  { subjectName, items: [...], confirmCrossCategory? }
  *   POST /admin/career-applications/:id/approve   -> { application, issuance | null, preparation } (also prepares)
  *   POST /admin/career-applications/:id/reject { reason }
+ *   POST /admin/career-applications/:id/extract  -> { draft } (read only: no DB write, file or log; PENDING only)
  *   POST /admin/credentials/issuances          { applicationId }   (linked wallet = CareerSBT owner; retry after approval)
  *   GET  /admin/credentials/issuances?state=
  *   POST /admin/credentials/issuances/:id/submitted { txHash }     (linked wallet = CareerSBT owner)
@@ -25,6 +26,8 @@
  * Public:
  *   GET  /ipfs/:cid                          encrypted objects of the memory store (development gateway)
  */
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import { Router } from "express";
 import { getAddress, keccak256, verifyMessage } from "ethers";
 import { z } from "zod";
@@ -33,10 +36,12 @@ import { fromBase64Url, importPublicKey } from "../../../../shared/career/contai
 import { encryptionKeyMessage, NO_PREVIOUS_KEY } from "../../../../shared/career/typed-data.js";
 import { currentUser, requireAuth, requireRole, requireWallet } from "../../auth/middleware.js";
 import type { CareerApplication, CareerItem, EvidenceFile } from "../../generated/prisma/client.ts";
+import { rateLimited } from "../../auth/routes.js";
 import { AppError } from "../../http/errors.js";
 import { purgeDeletedEvidence } from "../../storage/deletion.js";
 import { isCid } from "../../storage/ipfs.js";
 import { evidenceView, idParam, invalidState, iso, isUniqueViolation, limitUploads, notFound, parse, reasonBody, text } from "../common.js";
+import { extractCareerDraft } from "./extract/index.js";
 import { formatBusinessNumber } from "../workplaces/business-number.js";
 import {
   ACTIVE_STATES,
@@ -345,6 +350,38 @@ export function credentialRoutes(deps: CredentialDeps) {
       return { issuance: null, preparation: { prepared: false as const, code: "PREPARATION_FAILED", message: "Preparing the issuance failed; try again" } };
     }
   }
+
+  /**
+   * Career extraction (admin review aid, 2026-11-29): reads the application's evidence PDF in memory and
+   * returns draft careers for the form. Read only: no database write, no file, nothing about the document
+   * in the logs, no status change. Only workplace names that pass the personal-data check go to the LLM.
+   */
+  router.post("/admin/career-applications/:id/extract", ...admin, async (req, res) => {
+    const id = idParam(req);
+    const ex = deps.extraction;
+    if (ex === undefined) throw new AppError(503, "EXTRACTION_UNAVAILABLE", "Career extraction is not configured");
+    const wait = ex.limit.hit(`user:${currentUser(res).id}`);
+    if (wait > 0) rateLimited(res, wait);
+    const a = await db.careerApplication.findUnique({ where: { id }, include: { evidence: true } });
+    if (a === null) throw notFound();
+    if (a.status !== "PENDING") throw invalidState("Only an application waiting for review can be extracted");
+    const file = a.evidence.find((e) => e.deletedAt === null);
+    if (file === undefined) throw new AppError(410, "FILE_DELETED", "The evidence file was deleted");
+    try {
+      const bytes = new Uint8Array(await fs.readFile(store.pathOf(file.storageName)));
+      if (createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase()) {
+        throw new AppError(500, "EVIDENCE_INTEGRITY", "The stored evidence file does not match its recorded SHA-256");
+      }
+      const draft = await extractCareerDraft(bytes, ex);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ draft });
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      // the error may quote document text: log its kind only
+      deps.log("career extraction failed", { applicationId: id, error: (e as { name?: string })?.name ?? "Error" });
+      throw new AppError(500, "EXTRACTION_FAILED", "The evidence could not be analysed");
+    }
+  });
 
   // ---------------------------------------------------------------------------------- admin issuance
   router.post("/admin/credentials/issuances", ...admin, async (req, res) => {

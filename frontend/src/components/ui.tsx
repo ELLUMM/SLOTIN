@@ -146,3 +146,27 @@ export function useTick(ms = 30_000): number {
   }, [ms]);
   return t;
 }
+
+/** Long hex values and CIDs inside a check detail are shortened (head…tail); the full text stays in the tooltip. */
+const shortenTokens = (text: string) => text.replace(/\b(0x[0-9a-fA-F]{20,}|baf[a-z2-7]{30,})\b/g, (t) => `${t.slice(0, 10)}…${t.slice(-6)}`);
+
+/** Verification results: name, optional detail on its own line (one line, shortened), result label. */
+export function CheckList({ checks, okLabel = "일치", failLabel = "불일치", okTone = "blue" }: { checks: readonly { name: string; ok: boolean; detail?: string }[]; okLabel?: string; failLabel?: string; okTone?: string }) {
+  return (
+    <ul className="checks">
+      {checks.map((c, i) => (
+        <li key={i}>
+          <span className="check-text">
+            <span className="check-name">{c.name}</span>
+            {c.detail && (
+              <span className="check-detail" title={c.detail}>
+                {shortenTokens(c.detail)}
+              </span>
+            )}
+          </span>
+          <b className={c.ok ? okTone : "fail"}>{c.ok ? okLabel : failLabel}</b>
+        </li>
+      ))}
+    </ul>
+  );
+}

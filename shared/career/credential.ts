@@ -151,6 +151,13 @@ function months(value: unknown, field: string, currentMonth?: string): string[] 
   return sorted;
 }
 
+/**
+ * The month rule of a career (YYYY-MM, from MIN_MONTH, not after `currentMonth`, de-duplicated and sorted),
+ * exported unchanged for drafts that have no work category yet (career extraction). Throws like the
+ * validation of a full career.
+ */
+export const normalizeMonths = (value: unknown, field: string, currentMonth?: string): string[] => months(value, field, currentMonth);
+
 function category(value: unknown, field: string): string {
   const c = typeof value === "number" ? String(value) : value;
   if (typeof c !== "string" || !/^[1-5]$/.test(c)) fail(field, "must be a work category code 1-5");

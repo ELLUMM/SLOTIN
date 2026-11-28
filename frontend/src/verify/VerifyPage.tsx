@@ -14,7 +14,7 @@ import { decodeMonths } from "../../../shared/career/credential.ts";
 import { createRequest, encodeRequest, type PresentationResult, verifyResponse } from "../../../shared/career/presentation.ts";
 import { fetchFromGateways } from "../../../shared/career/verify.ts";
 import logo from "../assets/logo-dark.png";
-import { Card, Tag } from "../components/ui.tsx";
+import { Card, CheckList, Tag } from "../components/ui.tsx";
 import { dateTime } from "../lib/format.ts";
 import { CAREER_ABI, GATEWAYS, TRUST } from "../lib/career-chain.ts";
 import { suite } from "../lib/career-crypto.ts";
@@ -235,17 +235,7 @@ export function VerifyPage() {
               <hr className="rule" />
               <h3 className={VERDICT[result.verdict][0]}>{VERDICT[result.verdict][1]}</h3>
               {result.verdict === "EXPIRED" && <p className="muted small">유효 시간 만료는 이 제시를 증명으로 인정하는 기간이 끝났다는 뜻이며, 이미 받은 파일 키나 내용을 회수하지는 않습니다. 새 확인이 필요하면 새 요청 링크를 만드세요.</p>}
-              <ul className="checks">
-                {result.checks.map((c, i) => (
-                  <li key={i}>
-                    <span>
-                      {c.name}
-                      {c.detail && <span className="muted small"> ({c.detail})</span>}
-                    </span>
-                    <b className={c.ok ? "blue" : "fail"}>{c.ok ? "일치" : "불일치"}</b>
-                  </li>
-                ))}
-              </ul>
+              <CheckList checks={result.checks} />
               {result.owner && <p className="small">근로자 지갑 <span className="mono">{result.owner}</span></p>}
               {result.document && (
                 <>
