@@ -27,11 +27,14 @@ export interface AccountDeps {
   now: () => number;
 }
 
-const email = z
+/** sign-up email rule (also used by the operator's admin account CLI) */
+export const emailSchema = z
   .string()
   .max(320)
   .transform((s) => s.trim().toLowerCase())
   .pipe(z.email().max(254));
+
+const email = emailSchema;
 
 const signupBody = z.object({
   email,
@@ -52,10 +55,12 @@ export function invalidBody(error: z.ZodError): AppError {
 }
 
 /**
- * Client address for the IP limits: the TCP peer address only. "trust proxy" is not enabled, so a
- * client cannot pick its own key with an X-Forwarded-For header.
+ * Client address for the IP limits. Without TRUST_PROXY this is the TCP peer address (Express "trust proxy"
+ * off: req.ip is the socket address and X-Forwarded-For is ignored). With TRUST_PROXY (e.g. Nginx on
+ * loopback), Express reads X-Forwarded-For from the right and stops at the first address that is not a trusted
+ * proxy, so entries a client adds in front of the header are never used.
  */
-export const clientIp = (req: Request) => req.socket.remoteAddress ?? "unknown";
+export const clientIp = (req: Request) => req.ip ?? req.socket.remoteAddress ?? "unknown";
 
 export function rateLimited(res: Response, seconds: number): never {
   res.set("Retry-After", String(seconds));

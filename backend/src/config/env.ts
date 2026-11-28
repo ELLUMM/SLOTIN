@@ -2,6 +2,7 @@
  * Backend configuration from environment variables (validated at startup; the server refuses to start
  * on any error). Error messages name the variable but never echo its value (RPC URLs and keys are secret).
  */
+import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEther, parseUnits, Wallet } from "ethers";
@@ -70,6 +71,16 @@ const schema = (publicAddresses: readonly string[]) => z
       .url({ protocol: /^https?$/ })
       .refine((s) => URL.canParse(s) && new URL(s).origin === s, "must be an origin only: scheme://host[:port], no path or trailing slash"),
     WALLET_NONCE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+    /**
+     * Reverse proxies whose X-Forwarded-For is trusted for the client address of the IP limits (Express
+     * "trust proxy"): "loopback" (Nginx on the same host) or comma-separated IP addresses / CIDR ranges.
+     * Unset = no proxy is trusted and the TCP peer address is used (localhost development).
+     */
+    TRUST_PROXY: z
+      .string()
+      .optional()
+      .transform((s) => (s === undefined ? undefined : s.split(",").map((x) => x.trim()).filter(Boolean)))
+      .refine((list) => list === undefined || (list.length > 0 && list.every(isTrustedProxy)), "must be loopback, linklocal, uniquelocal or IP addresses / CIDR ranges (never a hop count or 'true')"),
     RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
     LOGIN_EMAIL_FAILURE_LIMIT: z.coerce.number().int().positive().default(10),
     LOGIN_IP_LIMIT: z.coerce.number().int().positive().default(50),
@@ -152,6 +163,17 @@ const schema = (publicAddresses: readonly string[]) => z
     }
   });
 
+/** One TRUST_PROXY entry: an Express subnet name, an IP address or a CIDR range (no "true", no hop counts). */
+export function isTrustedProxy(entry: string): boolean {
+  if (["loopback", "linklocal", "uniquelocal"].includes(entry)) return true;
+  const [addr, prefix, extra] = entry.split("/");
+  const version = isIP(addr);
+  if (version === 0 || extra !== undefined) return false;
+  if (prefix === undefined) return true;
+  if (!/^[0-9]{1,3}$/.test(prefix)) return false;
+  return Number(prefix) <= (version === 4 ? 32 : 128);
+}
+
 export type ChainNetwork = "localhost" | "sepolia";
 
 export type Relayer =
@@ -167,6 +189,8 @@ export interface AuthConfig {
   /** origin the wallet-link message is bound to (ERC-4361 scheme, domain and URI) */
   appOrigin: string;
   walletNonceTtlSeconds: number;
+  /** trusted reverse proxies (Express "trust proxy"); undefined = TCP peer address only */
+  trustProxy?: readonly string[];
   rateLimit: {
     windowSeconds: number;
     /** failed logins per email per window */
@@ -305,6 +329,7 @@ export function loadEnv(
       jwtExpiresInSeconds: durationSeconds(v.JWT_EXPIRES_IN),
       appOrigin: v.APP_ORIGIN,
       walletNonceTtlSeconds: v.WALLET_NONCE_TTL_SECONDS,
+      trustProxy: v.TRUST_PROXY,
       rateLimit: {
         windowSeconds: v.RATE_LIMIT_WINDOW_SECONDS,
         loginEmailFailures: v.LOGIN_EMAIL_FAILURE_LIMIT,

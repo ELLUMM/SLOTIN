@@ -32,6 +32,27 @@ export const MENUS: Record<PublicUser["role"], [string, string][]> = {
   ],
 };
 
+/** Linked wallet address; a click copies the full address to the clipboard. */
+function WalletAddress({ address }: { address: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = () =>
+    navigator.clipboard
+      .writeText(address)
+      .then(() => setState("copied"))
+      .catch(() => setState("failed"));
+  return (
+    <button type="button" className="wallet-pill copyable" title={`지갑 연결됨 · ${address} (눌러서 복사)`} aria-label={`지갑 주소 복사 ${address}`} onClick={copy}>
+      <span className="dot" aria-hidden="true" />
+      <span aria-live="polite">{state === "copied" ? "주소 복사됨" : state === "failed" ? "복사 실패" : shortAddr(address)}</span>
+    </button>
+  );
+}
+
 export const homeOf = (role: PublicUser["role"]) => MENUS[role][0][0];
 
 export function AppHeader({ user, onLogout }: { user: PublicUser | null; onLogout: () => void }) {
@@ -55,10 +76,7 @@ export function AppHeader({ user, onLogout }: { user: PublicUser | null; onLogou
               {user.walletAddress ? (
                 <>
                   {user.role !== "ADMIN" && <WalletBalance wallet={user.walletAddress} />}
-                  <span className="wallet-pill" title={`지갑 연결됨 · ${user.walletAddress}`}>
-                    <span className="dot" aria-hidden="true" />
-                    {shortAddr(user.walletAddress)}
-                  </span>
+                  <WalletAddress address={user.walletAddress} />
                 </>
               ) : (
                 <Link to="/wallet" className="wallet-pill off">

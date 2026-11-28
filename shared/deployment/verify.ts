@@ -23,9 +23,10 @@ export const ARTIFACT_NAMES: Record<ContractName, string> = {
   JobEscrow: "JobEscrow",
 };
 
-/** Networks this project deploys to, with the chain id each must report. Sepolia is added at stage 16. */
+/** Networks this project deploys to, with the chain id each must report. */
 export const EXPECTED_CHAIN_IDS: Record<string, bigint> = {
   localhost: 31337n,
+  sepolia: 11155111n,
 };
 
 /**

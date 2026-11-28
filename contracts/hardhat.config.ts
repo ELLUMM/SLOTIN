@@ -1,7 +1,9 @@
-import { defineConfig } from "hardhat/config";
+import { configVariable, defineConfig } from "hardhat/config";
 import hardhatToolboxMochaEthers from "@nomicfoundation/hardhat-toolbox-mocha-ethers";
 
-// Sepolia network config is added at the testnet deployment stage.
+// Sepolia (DEPLOYMENT_READINESS B2): the RPC URL, the deployer key and the Etherscan key are configuration
+// variables, read from the encrypted Hardhat keystore (`npx hardhat keystore set SEPOLIA_RPC_URL` ...) or the
+// environment only when a Sepolia task actually needs them; local builds and tests never ask for them.
 export default defineConfig({
   plugins: [hardhatToolboxMochaEthers],
   solidity: {
@@ -12,5 +14,16 @@ export default defineConfig({
     settings: {
       optimizer: { enabled: true, runs: 200 },
     },
+  },
+  networks: {
+    sepolia: {
+      type: "http",
+      chainType: "l1",
+      url: configVariable("SEPOLIA_RPC_URL"),
+      accounts: [configVariable("SEPOLIA_DEPLOYER_PRIVATE_KEY")],
+    },
+  },
+  verify: {
+    etherscan: { apiKey: configVariable("ETHERSCAN_API_KEY") },
   },
 });

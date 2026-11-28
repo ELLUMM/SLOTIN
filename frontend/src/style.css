@@ -65,6 +65,8 @@ details > summary { cursor: pointer; color: var(--ink-2); font-weight: 600; }
 .wallet-pill { display: inline-flex; align-items: center; gap: 7px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 999px; font-size: 14px; color: var(--ink-2); text-decoration: none; }
 .wallet-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }
 .wallet-pill.off .dot { background: #d97706; }
+.wallet-pill.copyable { background: none; font: inherit; font-size: 14px; cursor: pointer; }
+.wallet-pill.copyable:hover { border-color: var(--blue-line); background: var(--blue-soft); }
 .app-main { max-width: 1440px; margin: 0 auto; padding: 32px 40px 64px; }
 .page-sub { color: var(--muted); margin: 0; }
 

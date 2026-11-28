@@ -17,6 +17,7 @@
     "career:crypto-check": "tsx scripts/career-crypto-check.ts",
     "career:rebind": "tsx --env-file=.env scripts/career-rebind.ts",
     "ipfs:check": "tsx --env-file=.env scripts/ipfs-check.ts",
+    "admin:create": "tsx --env-file=.env scripts/create-admin.ts",
     "dev:create-admin": "tsx --env-file=.env scripts/dev-create-admin.ts",
     "dev:seed-employer": "tsx --env-file=.env scripts/dev-seed-employer.ts",
     "dev:reset": "tsx --env-file=.env scripts/dev-reset.ts",

@@ -71,6 +71,7 @@ export async function startServer(env: Env, log: (line: string) => void = consol
         adminLimit: env.extraction.adminLimit,
       },
     };
+    log(`Client address for IP limits: ${env.auth.trustProxy === undefined ? "TCP peer (no trusted proxy)" : `X-Forwarded-For via trusted proxy ${env.auth.trustProxy.join(", ")}`}`);
     log(`Career extraction: ${career.extraction.classifier === null ? "no category classification (GEMINI_API_KEY not set)" : `workplace-name classification with ${env.extraction.geminiModel}`}`);
     const store = new EvidenceStore(env.storageDir);
 

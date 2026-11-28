@@ -117,6 +117,9 @@ export function publicConfig(deps: Pick<AppDeps, "network" | "record" | "signatu
 export function createApp(deps: AppDeps) {
   const app = express();
   app.disable("x-powered-by");
+  // client address of the IP limits: X-Forwarded-For only from the configured proxies (e.g. Nginx on loopback);
+  // Express then takes the nearest address that is not a trusted proxy, so a client-sent header cannot pick it
+  if (deps.auth.trustProxy !== undefined) app.set("trust proxy", [...deps.auth.trustProxy]);
   app.use(securityHeaders()); // first: also on 404, JSON parse errors and other error responses
   app.use(express.json({ limit: "100kb" }));
 

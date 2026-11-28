@@ -74,7 +74,8 @@ if (guard.action === "archived") console.log(`Existing record (${guard.state}) a
 const policyHash = await consentPolicyHash();
 const sbt = await ethers.deployContract("CareerSBT", [deployer.address, policyHash, forwarderAddress], deployer);
 await sbt.waitForDeployment();
-const receipt = await sbt.deploymentTransaction()!.wait();
+// 1 block locally, 2 on a public network (backend CAREER_CONFIRMATIONS default)
+const receipt = await sbt.deploymentTransaction()!.wait(networkName === "localhost" || isolated ? 1 : 2);
 if (receipt === null || receipt.status !== 1) throw new Error("deployment transaction failed");
 const address = await sbt.getAddress();
 const artifact = await hre.artifacts.readArtifact("CareerSBT");

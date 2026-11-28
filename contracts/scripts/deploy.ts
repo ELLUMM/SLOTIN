@@ -40,6 +40,8 @@ if (isolated) {
 const recordFile = isolated ? process.env.DEPLOY_RECORD_OUT! : deploymentPath(networkName);
 
 const [deployer] = await ethers.getSigners();
+/** blocks to wait per deployment transaction: 1 locally, 2 on a public network (backend CHAIN_CONFIRMATIONS default) */
+const CONFIRMATIONS = networkName === "localhost" || isolated ? 1 : 2;
 console.log(`Network ${networkName} (chainId ${chainId}), deployer ${deployer.address}${isolated ? " (isolated run)" : ""}`);
 
 // RPC health before anything else (also with DEPLOY_FORCE=1)
@@ -63,7 +65,7 @@ async function deploy(name: ContractName, args: unknown[]): Promise<DeployedCont
   await contract.waitForDeployment();
   const tx = contract.deploymentTransaction();
   if (tx === null) throw new Error(`${name}: missing deployment transaction`);
-  const receipt = await tx.wait();
+  const receipt = await tx.wait(CONFIRMATIONS);
   if (receipt === null || receipt.status !== 1) throw new Error(`${name}: deployment transaction failed`);
   const artifact = await hre.artifacts.readArtifact(ARTIFACT_NAMES[name]);
   const address = await contract.getAddress();
