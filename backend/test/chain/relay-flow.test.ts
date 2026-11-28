@@ -273,8 +273,11 @@ describe("gas sponsoring through POST /relay (isolated test node, zero-ETH users
       const r = await relay(user, request, a);
       return r.body.error?.code ?? r.body.relay?.status;
     };
-    // faucet: once per account per 24 h (the employer used it)
-    assert.equal(await code(boss, await signed(bossKey, token, "faucet", [])), "RELAY_FAUCET_LIMIT");
+    // faucet: worker accounts are limited (a limit of 0 refuses before anything is sent); employers are not,
+    // whatever the configured limit (the employer already used it once)
+    const noFaucet = await start({ faucetDailyLimit: 0 });
+    assert.equal(await code(worker, await signed(workerKey, token, "faucet", []), noFaucet), "RELAY_FAUCET_LIMIT");
+    assert.equal(await code(boss, await signed(bossKey, token, "faucet", []), noFaucet), "SUCCEEDED");
     // a stricter daily limit (1): the worker already used 2 general calls
     const strict = await start({ workerDailyLimit: 1 });
     assert.equal(await code(worker, await signed(workerKey, escrow, "rejectOffer", [jobId, 1]), strict), "RELAY_LIMIT");
@@ -346,9 +349,19 @@ describe("gas sponsoring through POST /relay (isolated test node, zero-ETH users
     const lb = (await req("GET", "/relay/limits", undefined, boss)).body.usage;
     assert.deepEqual([lw.faucet, lw.faucetAvailable], [1, false]);
     assert.ok(Math.abs(new Date(lw.faucetNextAt).getTime() - (Date.now() + 24 * 3600 * 1000)) < 120_000);
-    assert.equal(lb.faucetAvailable, false); // the employer's own earlier faucet
+    assert.deepEqual([lb.faucetLimit, lb.faucetAvailable, lb.faucetNextAt], [null, true, null]); // employers: no faucet limit (they used it already)
+    assert.ok(lb.faucet >= 1);
     assert.equal(lb.generalRemaining, lb.generalLimit - lb.general);
     // refused / rejected requests never count: the old-way and too-long requests left no rows
     assert.equal(await db.relayRequest.count({ where: { userId: worker.id, functionName: "MockToken.faucet" } }), 1);
+  });
+  it("a signature with a stale forwarder nonce (a wallet provider that has not caught up) is refused before anything is sent", async () => {
+    const escAddr = await escrow.getAddress();
+    // a signature with a nonce the wallet provider reported before it caught up (one behind): refused before anything is sent
+    const n = (await forwarder.getFunction("nonces")(bossKey.address)) as bigint;
+    const rows = await db.relayRequest.count();
+    const stale = await relay(boss, await signed(bossKey, token, "approve", [escAddr, 0n], { nonce: n - 1n }));
+    assert.deepEqual([stale.status, stale.body.error?.code], [400, "RELAY_INVALID_SIGNATURE"]);
+    assert.equal(await db.relayRequest.count(), rows);
   });
 });

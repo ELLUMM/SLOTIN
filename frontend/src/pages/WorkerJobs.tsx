@@ -1,155 +1,197 @@
 /**
- * Worker trade screen (MVP M4): postings (on-chain state), the work terms (canonical text; the worker
- * computes its hash), applying (CareerSBT qualification checked by the backend from the chain), accepting an
- * offer with acceptHire(jobId, offerNonce, termsHash computed here) — the contract refuses a different hash —
- * and the wage payment result. Transactions are gas-sponsored (relayTx; no ETH needed).
+ * Worker "공고 찾기" (MVP M4): open postings (on-chain state) with my hiring-condition judgment, the work terms
+ * (canonical text; the worker computes its hash) and applying (qualification checked by the backend from the
+ * chain). Accepting an offer happens in "내 지원·거래" (JobPanel, terms hash computed in this browser).
  */
-import { formatUnits, keccak256 } from "ethers";
-import { JobPanel } from "../components/JobPanel.tsx";
-import { useEffect, useState } from "react";
+import { keccak256 } from "ethers";
+import { useState } from "react";
+import { useNavigate } from "react-router";
 import { parseCanonicalTerms } from "../../../shared/terms/terms.ts";
 import { useSession } from "../App.tsx";
+import { EmployerHistoryPanel } from "../components/History.tsx";
+import { conditionShort, JudgeLine, QualificationView } from "../components/QualificationView.tsx";
+import { GasCard } from "../components/RelayLimits.tsx";
+import { Card, ClockIcon, Detail, Empty, Modal, PageTitle, Tag, Toast, useMessage, useTick } from "../components/ui.tsx";
 import { WalletBanner } from "../components/WalletBanner.tsx";
-import { faucetBlockedReason, RelayLimitsPanel, useRelayLimits } from "../components/RelayLimits.tsx";
-import { faucetOffered } from "../lib/relay-state.ts";
-import { api, appConfig } from "../lib/api.ts";
-import { CATEGORY, conditionText, fmtTime, JOB_STATUS, type Posting, type Qualification, tokenIface } from "../lib/jobs.ts";
-import { QualificationView } from "../components/QualificationView.tsx";
-import { relayTx } from "../lib/relay.ts";
-import { Link } from "react-router";
-import { EmployerHistoryPanel, WorkerHistoryPanel } from "../components/History.tsx";
-import { browserProvider } from "../lib/wallet.ts";
-
-interface MyApplication {
-  id: number;
-  appliedAt: string;
-  posting: Posting;
-  offeredToMe: boolean;
-}
+import { usePendingConsent, useWorkerData, WorkerTodo } from "../components/worker.tsx";
+import { api } from "../lib/api.ts";
+import { validMonths } from "../lib/career-status.ts";
+import { slotAmount, urgentLabel, workRange } from "../lib/format.ts";
+import { CATEGORY, type Posting } from "../lib/jobs.ts";
 
 export function WorkerJobs() {
   const { user } = useSession();
-  const [postings, setPostings] = useState<Posting[]>([]);
-  const [mine, setMine] = useState<MyApplication[]>([]);
+  const navigate = useNavigate();
+  const data = useWorkerData();
+  const consent = usePendingConsent();
+  const [selected, setSelected] = useState<string[]>(CATEGORY);
   const [detail, setDetail] = useState<{ posting: Posting; hash: string } | null>(null);
-  const [balance, setBalance] = useState("");
-  const [msg, setMsg] = useState("");
-  const [statsOf, setStatsOf] = useState<number | null>(null);
-  const [eligibility, setEligibility] = useState<Record<number, Qualification>>({});
-  const relayLimits = useRelayLimits();
+  const [msg, setMsg, say] = useMessage();
+  const [busy, setBusy] = useState(false);
+  useTick();
+  if (user === null) return null;
 
-  const say = (p: Promise<unknown>, ok?: string) => p.then(() => ok && setMsg(ok), (e: Error) => setMsg(`실패: ${e.message}`));
-  async function refresh() {
-    setPostings((await api<{ postings: Posting[] }>("GET", "/postings")).postings);
-    // my judgment for every posting in one request (my SBT and SlotIn history are read once)
-    setEligibility((await api<{ eligibility: Record<number, Qualification> }>("GET", "/postings/eligibility")).eligibility);
-    const apps = (await api<{ applications: MyApplication[] }>("GET", "/applications")).applications;
-    // the terms text of jobs offered to / held by me, for the acceptance check computed in the browser
-    const withTerms = await Promise.all(apps.map(async (a) => (a.offeredToMe ? { ...a, posting: (await api<{ posting: Posting }>("GET", `/postings/${a.posting.id}`)).posting } : a)));
-    setMine(withTerms);
-    if (user?.walletAddress && window.ethereum) {
-      const cfg = await appConfig();
-      const raw = await browserProvider().call({ to: cfg.contracts.MockToken.address, data: tokenIface.encodeFunctionData("balanceOf", [user.walletAddress]) });
-      setBalance(formatUnits(BigInt(raw), 18));
+  const applied = new Set(data.apps.map((a) => a.posting.id));
+  const open = data.postings.filter((p) => p.open && selected.includes(CATEGORY[p.workCategoryCode - 1]));
+  const toggle = (c: string, on: boolean) => setSelected(c === "전체" ? (on ? CATEGORY : []) : on ? [...new Set([...selected, c])] : selected.filter((x) => x !== c));
+
+  const openDetail = (id: number) =>
+    say(api<{ posting: Posting }>("GET", `/postings/${id}`).then(({ posting }) => setDetail({ posting, hash: keccak256(new TextEncoder().encode(posting.termsJson!)) })));
+  const apply = async (id: number) => {
+    setBusy(true);
+    try {
+      await api("POST", `/postings/${id}/applications`, {});
+      setDetail(null);
+      await data.reload();
+      setMsg("지원했습니다. 사업주의 채용 제안을 기다립니다.");
+    } catch (e) {
+      setMsg(`실패: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
     }
-  }
-  useEffect(() => {
-    if (user?.role === "WORKER") refresh().catch((e: Error) => setMsg(`실패: ${e.message}`));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  if (user?.role !== "WORKER") return <section>근로자 계정으로 로그인하세요.</section>;
-  const linked = user.walletAddress ?? "";
+  };
 
-  const open = (id: number) =>
-    say(
-      api<{ posting: Posting }>("GET", `/postings/${id}`).then(({ posting }) => setDetail({ posting, hash: keccak256(new TextEncoder().encode(posting.termsJson!)) })),
-    );
-  const apply = (id: number) => say(api("POST", `/postings/${id}/applications`, {}).then(refresh), "지원했습니다.");
-  const faucet = () =>
-    say(
-      (async () => {
-        const cfg = await appConfig();
-        await relayTx({ to: cfg.contracts.MockToken.address, data: tokenIface.encodeFunctionData("faucet", []), fn: "MockToken.faucet", label: "테스트 토큰 받기", linked }, setMsg);
-        await refresh();
-      })(),
-      "테스트 토큰 1000 SLOT을 받았습니다.",
-    );
-
+  const ext = data.summary?.external;
+  const months = validMonths(ext); // a revoked credential has no valid months
+  const shownCats = months ? [0, 1, 2, 3, 4].sort((a, b) => months[b] - months[a]).slice(0, 3) : [0, 2, 1];
+  const sbtLabel = !data.summary ? "조회 중" : ext?.state === "ACTIVE" ? `유효 · 버전 ${"version" in ext ? ext.version : ""}` : ext?.state === "REVOKED" ? "철회됨" : ext?.state === "NONE" ? "없음" : "조회 실패";
   const doc = detail?.posting.termsJson ? parseCanonicalTerms(detail.posting.termsJson) : null;
+  const q = detail ? data.eligibility[detail.posting.id] : undefined;
+
   return (
     <>
       <WalletBanner linked={user.walletAddress} />
-      <section>
-        <h2>모집 중인 공고</h2>
-        <p className="muted">테스트 토큰 잔액: {balance || "-"} SLOT · 지원 조건은 공고 업종의 경력증명(SBT) 인정 개월 수이며, 철회된 경력증명으로는 지원할 수 없습니다.</p>
-        <button onClick={() => say(refresh())}>새로고침</button>
-        {faucetOffered(user?.role) && (
-          <>
-            <button onClick={faucet} disabled={faucetBlockedReason(relayLimits) !== null} title={faucetBlockedReason(relayLimits) ?? ""}>
-              테스트 토큰 받기
-            </button>
-            {faucetBlockedReason(relayLimits) && <span className="muted"> {faucetBlockedReason(relayLimits)}</span>}
-          </>
+      <PageTitle sub="경력이 확인된 사람에게, 비어 있는 근무 시간을." title="지금 바로 일할 수 있는 자리" />
+      <div className="banner">
+        <div>
+          <span className="label">경력증명 (SBT)</span>
+          <strong>{sbtLabel}</strong>
+        </div>
+        {shownCats.map((i) => (
+          <div key={i}>
+            <span className="label">{CATEGORY[i]}</span>
+            <strong>{months ? `${months[i]}개월` : "-"}</strong>
+          </div>
+        ))}
+        <div>
+          <span className="label">SlotIn 정산 완료 거래</span>
+          <strong>{data.summary ? `${data.summary.internal.recognizedTotal}건` : "-"}</strong>
+        </div>
+        <button type="button" className="btn" onClick={() => navigate("/career")}>
+          경력 자세히
+        </button>
+      </div>
+
+      <div className="filters" role="group" aria-label="업종 선택">
+        {["전체", ...CATEGORY].map((c) => {
+          const on = c === "전체" ? selected.length === CATEGORY.length : selected.includes(c);
+          return (
+            <label key={c} className={`filter ${on ? "checked" : ""}`}>
+              <input
+                type="checkbox"
+                checked={on}
+                ref={(el) => {
+                  if (el && c === "전체") el.indeterminate = selected.length > 0 && selected.length < CATEGORY.length;
+                }}
+                onChange={(e) => toggle(c, e.target.checked)}
+              />
+              {c}
+            </label>
+          );
+        })}
+      </div>
+
+      <div className="layout">
+        <div className="stack">
+          {data.error && <div className="notice error">{data.error}</div>}
+          {!data.loaded && <Card><Empty>공고를 불러오는 중…</Empty></Card>}
+          {data.loaded && open.length === 0 && <Card><Empty>조건에 맞는 모집 중 공고가 없습니다.</Empty></Card>}
+          {open.map((p) => {
+            const qual = data.eligibility[p.id];
+            const ok = qual?.verdict === "QUALIFIED";
+            const urgent = urgentLabel(p.workStart);
+            const isApplied = applied.has(p.id);
+            return (
+              <Card key={p.id}>
+                <div className="job">
+                  <div className="job-main">
+                    <div className="left">
+                      <span className="muted">{CATEGORY[p.workCategoryCode - 1]}</span>
+                      {urgent && <Tag tone="warn">{urgent}</Tag>}
+                    </div>
+                    <h3>{p.title}</h3>
+                    <p className="muted">
+                      {p.workplaceName} · {p.workLocation}
+                    </p>
+                    <div className="time">
+                      <ClockIcon />
+                      <span>{workRange(p.workStart, p.workEnd)}</span>
+                    </div>
+                    <JudgeLine q={qual} condition={conditionShort(p.conditions, p.workCategoryCode)} />
+                  </div>
+                  <div className="pay">
+                    <div className="amount">
+                      {slotAmount(p.wage)} <small>SLOT</small>
+                    </div>
+                    <p className="muted small">급여 예치 완료</p>
+                    <button type="button" className="btn primary wide" disabled={isApplied || !ok} onClick={() => openDetail(p.id)}>
+                      {isApplied ? "지원 완료" : ok ? "지원하기" : "지원 불가"}
+                    </button>
+                    <button type="button" className="link plain small" onClick={() => openDetail(p.id)}>
+                      근무 조건 보기
+                    </button>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+        <div className="stack">
+          <WorkerTodo apps={data.apps} consent={consent} />
+          <GasCard />
+        </div>
+      </div>
+
+      <Modal open={detail !== null} title={detail?.posting.title ?? ""} onClose={() => setDetail(null)} wide>
+        {detail && doc && (
+          <div className="stack">
+            <div>
+              <Detail label="사업장">{doc.workplaceName}</Detail>
+              <Detail label="근무 위치">{doc.workLocation}</Detail>
+              <Detail label="근무 시간">{workRange(doc.workStart, doc.workEnd)}</Detail>
+              <Detail label="급여">{slotAmount(doc.wage)} SLOT</Detail>
+              <Detail label="휴게 시간">{doc.breakMinutes === undefined ? "미지정" : doc.breakMinutes === "0" ? "없음" : `${doc.breakMinutes}분`}</Detail>
+              <Detail label="담당 업무">{doc.duties ?? "미지정"}</Detail>
+              <Detail label="지원 조건">{conditionShort(detail.posting.conditions, detail.posting.workCategoryCode)}</Detail>
+            </div>
+            {q && <QualificationView q={q} />}
+            {detail.posting.integrity && (
+              <p className={`small ${detail.posting.integrity.ok ? "ok" : "fail"}`}>{detail.posting.integrity.ok ? "✓ 온체인 일자리와 근무 조건이 일치합니다" : `✕ 불일치: ${detail.posting.integrity.problems.join(", ")}`}</p>
+            )}
+            <details>
+              <summary>근무 조건 해시</summary>
+              <p className="mono gap-top">{detail.hash}</p>
+              <p className="muted small">채용 제안을 받으면 이 원문과 온체인 값을 브라우저에서 다시 대조한 뒤 수락할 수 있습니다.</p>
+            </details>
+            {detail.posting.employerUserId !== null && (
+              <div className="soft">
+                <EmployerHistoryPanel userId={detail.posting.employerUserId} />
+              </div>
+            )}
+            <div className="row">
+              <button type="button" className="btn" onClick={() => setDetail(null)}>
+                닫기
+              </button>
+              {detail.posting.open && !applied.has(detail.posting.id) && q?.verdict === "QUALIFIED" && (
+                <button type="button" className="btn primary" disabled={busy} onClick={() => apply(detail.posting.id)}>
+                  지원 확정
+                </button>
+              )}
+            </div>
+          </div>
         )}
-        <RelayLimitsPanel limits={relayLimits} />
-        <ul>
-          {postings.map((p) => (
-            <li key={p.id}>
-              #{p.id} {p.title} · {p.workplaceName} · {formatUnits(BigInt(p.wage), 18)} SLOT · {fmtTime(p.workStart)} ~ {fmtTime(p.workEnd)} · {CATEGORY[p.workCategoryCode - 1]} · {conditionText(p.conditions)} ·{" "}
-              {p.open ? <span className="ok">모집 중</span> : <span className="muted">{JOB_STATUS[p.job?.status ?? ""] ?? "마감"}</span>}
-              <button onClick={() => open(p.id)}>근무 조건</button>
-              {p.employerUserId !== null && <button onClick={() => setStatsOf(statsOf === p.id ? null : p.id)}>사업주 거래 이력</button>}
-              {statsOf === p.id && p.employerUserId !== null && <EmployerHistoryPanel userId={p.employerUserId} lazy={false} />}
-              {p.open && eligibility[p.id] && (
-                <>
-                  {" "}
-                  <QualificationView q={eligibility[p.id]} />
-                </>
-              )}
-              {p.open && !mine.some((m) => m.posting.id === p.id) && eligibility[p.id]?.verdict === "QUALIFIED" && <button onClick={() => apply(p.id)}>지원</button>}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {detail && doc && (
-        <section>
-          <h2>근무 조건 원문 — #{detail.posting.id}</h2>
-          <p>
-            {doc.title} · {doc.workplaceName} · {doc.workLocation}
-          </p>
-          <p>
-            급여 {formatUnits(BigInt(doc.wage), 18)} SLOT · {fmtTime(doc.workStart)} ~ {fmtTime(doc.workEnd)} · {CATEGORY[Number(doc.workCategoryCode) - 1]}
-            {doc.breakMinutes !== undefined && ` · 휴게 ${doc.breakMinutes}분`}
-            {doc.duties && ` · 업무: ${doc.duties}`}
-          </p>
-          <p className="muted">근무 조건 해시(이 브라우저에서 계산): {detail.hash}</p>
-          {detail.posting.integrity && <p className={detail.posting.integrity.ok ? "ok" : "fail"}>{detail.posting.integrity.ok ? "온체인 일자리와 근무 조건이 일치합니다" : `불일치: ${detail.posting.integrity.problems.join(", ")}`}</p>}
-          <p className="muted">채용 제안을 받으면 "내 지원·채용"에서 이 원문과 온체인 값을 브라우저에서 다시 대조한 뒤 수락할 수 있습니다(불일치 시 수락 불가).</p>
-        </section>
-      )}
-
-      <section>
-        <h2>내 지원·채용</h2>
-        <ul>
-          {mine.map((a) => (
-            <li key={a.id}>
-              #{a.posting.id} {a.posting.title} · 지원 {a.appliedAt.slice(0, 16).replace("T", " ")} · {JOB_STATUS[a.posting.job?.status ?? ""] ?? a.posting.job?.status}
-              {a.offeredToMe && a.posting.chainJobId && <JobPanel key={`${a.posting.chainJobId}-${a.posting.job?.status}-${a.posting.job?.offerNonce}`} jobId={a.posting.chainJobId} linked={linked} termsJson={a.posting.termsJson} onChange={refresh} />}
-              {a.offeredToMe && a.posting.job?.status === "PAID" && <span className="ok"> · 급여를 받았습니다</span>}
-              {a.offeredToMe && a.posting.chainJobId && a.posting.job?.status !== "OFFERED" && (
-                <>
-                  {" "}
-                  · <Link to={`/trades/${a.posting.chainJobId}`}>거래 상세·확인서</Link>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
-      <section>
-        <WorkerHistoryPanel userId={user.id} title="내 SlotIn 근무 이력 (내부 거래 경력, 외부 경력증명 SBT와 별도)" />
-      </section>
-      {msg && <p className={msg.startsWith("실패") ? "fail" : "ok"}>{msg}</p>}
+      </Modal>
+      <Toast msg={msg} onClose={() => setMsg("")} />
     </>
   );
 }

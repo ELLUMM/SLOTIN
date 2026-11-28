@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AccountScopedCache, signatureDeadline, waitForBlock } from "../../frontend/src/lib/relay-state.ts";
+import { AccountScopedCache, NonceFloor, nonceKey, signatureDeadline, waitForBlock, waitForNonce } from "../../frontend/src/lib/relay-state.ts";
 import { signatureReferenceTime } from "../src/modules/relay/routes.ts";
 
 describe("relay signature deadline (screens) and reference time (backend)", () => {
@@ -85,3 +85,43 @@ describe("per-account relay limits cache", () => {
     assert.equal(await cache.load("k", async () => 42), 42);
   });
 });
+
+describe("forwarder nonce floor (screens): never sign a nonce the wallet provider reports before it caught up", () => {
+  const A = "0x00000000000000000000000000000000000000Aa";
+  const F = "0x00000000000000000000000000000000000000Ff";
+  it("keys by chain id, forwarder and wallet (case-insensitive)", () => {
+    assert.equal(nonceKey(31337, F, A), nonceKey(31337, F.toLowerCase(), A.toLowerCase()));
+    assert.notEqual(nonceKey(31337, F, A), nonceKey(11155111, F, A));
+    assert.notEqual(nonceKey(31337, F, A), nonceKey(31337, A, A));
+    assert.notEqual(nonceKey(31337, F, A), nonceKey(31337, F, F));
+  });
+  it("after a success with nonce n the floor is n + 1, never lowered, separate per key", () => {
+    const f = new NonceFloor();
+    const k = nonceKey(31337, F, A);
+    assert.equal(f.floor(k), 0n);
+    f.record(k, "4");
+    assert.equal(f.floor(k), 5n);
+    f.record(k, 2n); // an older result arriving late
+    assert.equal(f.floor(k), 5n);
+    assert.equal(f.floor(nonceKey(11155111, F, A)), 0n);
+    f.reset();
+    assert.equal(f.floor(k), 0n);
+  });
+  it("waits until the provider reports the floor; null (no signature) when it never catches up", async () => {
+    let t = 0;
+    const clock = { now: () => t, sleep: async (ms: number) => void (t += ms) };
+    const seq = [4n, 4n, 5n];
+    let i = 0;
+    assert.equal(await waitForNonce(async () => seq[Math.min(i++, 2)], 5n, { timeoutMs: 10_000, intervalMs: 1_000, ...clock }), 5n);
+    assert.equal(i, 3);
+    t = 0;
+    assert.equal(await waitForNonce(async () => 4n, 5n, { timeoutMs: 3_000, intervalMs: 1_000, ...clock }), null);
+    // a provider that already reports a higher nonce (another tab sent one) is fine: the read value is signed
+    assert.equal(await waitForNonce(async () => 7n, 5n, clock), 7n);
+    // read errors are retried
+    t = 0;
+    let n = 0;
+    assert.equal(await waitForNonce(async () => (n++ === 0 ? Promise.reject(new Error("rpc")) : 5n), 5n, clock), 5n);
+  });
+});
+

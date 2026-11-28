@@ -15,6 +15,7 @@ import { appConfig } from "../lib/api.ts";
 import { CATEGORY, COMPLETION_LABEL, escrowIface, fmtTime, JOB_STATUS } from "../lib/jobs.ts";
 import { relayTx } from "../lib/relay.ts";
 import { browserProvider } from "../lib/wallet.ts";
+import { Tag } from "./ui.tsx";
 
 const STATUS: JobStatusName[] = ["NONE", "FUNDED", "OFFERED", "HIRED", "DISPUTED", "PAID", "CANCELLED", "REFUNDED"];
 const OUTCOMES: (Outcome | "NONE")[] = ["NONE", "PAY_WORKER", "REFUND_EMPLOYER"];
@@ -109,58 +110,67 @@ export function JobPanel({ jobId, linked, termsJson, onChange }: { jobId: string
   };
 
   const s = reads.pendingSettlement;
+  const wall = BigInt(Math.floor(Date.now() / 1000));
+  // a time boundary passed on the wall clock but the chain has no newer block yet (local node without
+  // transactions): the contract judges by the next block's timestamp, so the button appears with the next block
+  const waitingBlock = [job.workStart, job.workEnd, reads.deadline].some((t) => reads.now < t && wall >= t) && ["FUNDED", "OFFERED", "HIRED"].includes(job.status);
   return (
-    <div style={{ background: "#f6f7f9", padding: 8, borderRadius: 6, marginTop: 6 }}>
-      <div>
-        <strong>Job #{jobId}</strong> · {JOB_STATUS[job.status] ?? job.status}
-        {extra.completionType > 0 && ` · ${COMPLETION_LABEL[extra.completionType]}`} · 내 역할: {role}
+    <div className="jobpanel">
+      <div className="row">
+        <div className="left">
+          <Tag tone={job.status === "PAID" ? "ok" : job.status === "DISPUTED" || job.status === "OFFERED" ? "warn" : job.status === "CANCELLED" || job.status === "REFUNDED" ? "gray" : "blue"}>{JOB_STATUS[job.status] ?? job.status}</Tag>
+          {extra.completionType > 0 && <span className="muted small">{COMPLETION_LABEL[extra.completionType]}</span>}
+        </div>
+        <span className="muted small">
+          Job #{jobId} · 내 역할 {role}
+        </span>
       </div>
-      <div className="muted">
-        급여 {formatUnits(extra.wage, 18)} SLOT · {CATEGORY[extra.workCategoryCode - 1]} · 근무 {fmtTime(job.workStart.toString())} ~ {fmtTime(job.workEnd.toString())} · 지급 기한(종료 + 72시간) {fmtTime(reads.deadline.toString())} · 기준 시각(최신 블록) {fmtTime(reads.now.toString())}
+      <p className="muted small gap-top">
+        급여 {formatUnits(extra.wage, 18)} SLOT · {CATEGORY[extra.workCategoryCode - 1]} · 근무 {fmtTime(job.workStart.toString())} ~ {fmtTime(job.workEnd.toString())} · 지급 기한 {fmtTime(reads.deadline.toString())}
         {job.worker !== ZERO_ADDRESS && ` · 근로자 ${short(job.worker)}`}
         {job.status === "OFFERED" && ` · 제안 #${job.offerNonce}`}
-      </div>
-      {reads.pendingCancellationRequester !== ZERO_ADDRESS && <div>상호 취소 요청 중: {same(reads.pendingCancellationRequester, linked) ? "내가 요청 (상대방 응답 대기)" : "상대방이 요청 (동의 또는 거절)"}</div>}
-      {s.outcome !== "NONE" && <div>정산안: {OUTCOME_LABEL[s.outcome]} · {same(s.proposer, linked) ? "내가 제안 (상대방 응답 대기)" : "상대방 제안"}</div>}
-      {job.status === "DISPUTED" && s.outcome === "NONE" && <div className="muted">분쟁 중: 양측이 같은 정산안에 합의해야 예치금이 지급 또는 반환됩니다.</div>}
+      </p>
+      {reads.pendingCancellationRequester !== ZERO_ADDRESS && <p className="gap-top">상호 취소 요청 중: {same(reads.pendingCancellationRequester, linked) ? "내가 요청 (상대방 응답 대기)" : "상대방이 요청 (동의 또는 거절)"}</p>}
+      {s.outcome !== "NONE" && (
+        <p className="gap-top">
+          정산안: {OUTCOME_LABEL[s.outcome]} · {same(s.proposer, linked) ? "내가 제안 (상대방 응답 대기)" : "상대방 제안"}
+        </p>
+      )}
+      {job.status === "DISPUTED" && s.outcome === "NONE" && <p className="muted gap-top">분쟁 중: 양측이 같은 정산안에 합의해야 예치금이 지급 또는 반환됩니다.</p>}
 
       {termsJson && job.status === "OFFERED" && same(linked, job.worker) && (
-        <div>
-          <strong>근무 조건 무결성 검증 (이 브라우저에서 계산)</strong>
-          <ul>
+        <div className="gap-top">
+          <b>근무 조건 확인</b> <span className="muted small">이 브라우저에서 온체인 값과 대조</span>
+          <ul className="checks-list">
             {Object.keys(INTEGRITY_FIELD_LABEL).map((f) => (
               <li key={f} className={problems!.includes(f) ? "fail" : "ok"}>
-                {problems!.includes(f) ? "불일치" : "일치"} · {INTEGRITY_FIELD_LABEL[f]}
+                {problems!.includes(f) ? "✕ 불일치" : "✓ 일치"} · {INTEGRITY_FIELD_LABEL[f]}
               </li>
             ))}
           </ul>
-          {doc && <div className="muted">휴게 시간: {doc.breakMinutes === undefined ? "미지정" : doc.breakMinutes === "0" ? "휴게 없음" : `${doc.breakMinutes}분`} · 담당 업무: {doc.duties ?? "미지정"}</div>}
+          {doc && (
+            <p className="muted small">
+              휴게 {doc.breakMinutes === undefined ? "미지정" : doc.breakMinutes === "0" ? "없음" : `${doc.breakMinutes}분`} · 담당 업무 {doc.duties ?? "미지정"}
+            </p>
+          )}
         </div>
       )}
 
-      {actions.map((a) => (
-        <button key={keyOf(a)} disabled={busy || (a.name === "acceptHire" && acceptBlocked)} onClick={() => run(a)}>
-          {ACTION_LABEL[a.name]}
-          {a.name === "proposeSettlement" || a.name === "agreeSettlement" ? ` (${OUTCOME_LABEL[a.args.at(-1) as Outcome]})` : ""}
+      <div className="actions gap-top">
+        {actions.map((a) => (
+          <button key={keyOf(a)} type="button" className={`btn small ${a.name === "acceptHire" || a.name === "approveCompletion" || a.name === "agreeSettlement" || a.name === "agreeCancellation" ? "primary" : ""}`} disabled={busy || (a.name === "acceptHire" && acceptBlocked)} onClick={() => run(a)}>
+            {ACTION_LABEL[a.name]}
+            {a.name === "proposeSettlement" || a.name === "agreeSettlement" ? ` (${OUTCOME_LABEL[a.args.at(-1) as Outcome]})` : ""}
+          </button>
+        ))}
+        {actions.length === 0 && <span className="muted small">지금 할 수 있는 작업이 없습니다.</span>}
+        <button type="button" className="link plain small" disabled={busy} onClick={reload}>
+          상태 새로고침
         </button>
-      ))}
-      {(() => {
-        // a time boundary passed on the wall clock but the chain has no newer block yet (local node without
-        // transactions): the contract judges by the next block's timestamp, so the button appears with the next block
-        const wall = BigInt(Math.floor(Date.now() / 1000));
-        const boundaries = [job.workStart, job.workEnd, reads.deadline].filter((t) => reads.now < t && wall >= t);
-        return boundaries.length > 0 && ["FUNDED", "OFFERED", "HIRED"].includes(job.status) ? (
-          <div className="muted">
-            현재 시각은 근무 시작·종료(또는 지급 기한)를 지났지만, 체인의 최신 블록 시각({fmtTime(reads.now.toString())})은 아직 이전입니다. 컨트랙트는 블록 시각으로 판단하므로 새 블록이 생기면 해당 버튼이 표시됩니다(로컬 노드는 트랜잭션이 있을 때만 블록 생성).
-          </div>
-        ) : null;
-      })()}
-      {job.status === "FUNDED" && same(linked, job.employer) && reads.now < job.workStart && <div className="muted">모집 중: 채용 제안(제안 철회 후 같은 근로자에게 다시 제안하는 경우 포함)은 아래 지원자 목록에서 보냅니다.</div>}
-      {actions.length === 0 && <span className="muted">지금 할 수 있는 작업이 없습니다.</span>}
-      <button disabled={busy} onClick={reload} style={{ background: "#fff", color: "#2f5bd3" }}>
-        상태 새로고침
-      </button>
-      {msg && <div className={msg.startsWith("실패") || msg.startsWith("상태 조회") ? "fail" : "ok"}>{msg}</div>}
+      </div>
+      {waitingBlock && <p className="muted small gap-top">근무 시작·종료 시각이 지났지만 체인의 최신 블록 시각({fmtTime(reads.now.toString())})은 아직 이전입니다. 새 블록이 생기면 해당 버튼이 표시됩니다(로컬 노드는 트랜잭션이 있을 때만 블록 생성).</p>}
+      {job.status === "FUNDED" && same(linked, job.employer) && reads.now < job.workStart && <p className="muted small gap-top">채용 제안은 지원자 목록에서 보냅니다.</p>}
+      {msg && <p className={`small gap-top ${msg.startsWith("실패") || msg.startsWith("상태 조회") ? "fail" : "ok"}`}>{msg}</p>}
     </div>
   );
 }

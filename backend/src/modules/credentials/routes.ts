@@ -16,9 +16,9 @@
  *   GET  /admin/career-applications?status=
  *   GET  /admin/career-applications/:id
  *   PUT  /admin/career-applications/:id/items  { subjectName, items: [...], confirmCrossCategory? }
- *   POST /admin/career-applications/:id/approve
+ *   POST /admin/career-applications/:id/approve   -> { application, issuance | null, preparation } (also prepares)
  *   POST /admin/career-applications/:id/reject { reason }
- *   POST /admin/credentials/issuances          { applicationId }   (linked wallet = CareerSBT owner)
+ *   POST /admin/credentials/issuances          { applicationId }   (linked wallet = CareerSBT owner; retry after approval)
  *   GET  /admin/credentials/issuances?state=
  *   POST /admin/credentials/issuances/:id/submitted { txHash }     (linked wallet = CareerSBT owner)
  *   POST /admin/credentials/issuances/:id/reconcile
@@ -303,7 +303,9 @@ export function credentialRoutes(deps: CredentialDeps) {
       });
       if (done.count !== 1) throw invalidState("Only an application waiting for review can be approved");
     });
-    res.json({ application: await load(id) });
+    // the approval is committed above; preparing the issuance is a separate step that may fail on its own
+    const preparation = await prepareAfterApproval(id, reviewer.walletAddress);
+    res.json({ application: await load(id), ...preparation });
   });
 
   router.post("/admin/career-applications/:id/reject", ...admin, async (req, res) => {
@@ -324,6 +326,25 @@ export function credentialRoutes(deps: CredentialDeps) {
     await purgeFiles(id);
     res.json({ application: await load(id) });
   });
+
+  /**
+   * Approval prepares the issuance right away (DECISIONS.md §15.6, 2026-11-29) with the same checks as
+   * POST /admin/credentials/issuances: CareerSBT owner wallet, APPROVED and unpurged, encryption key, one
+   * active issuance per worker (unique activeWorkerId; uploads of a losing attempt are unpinned). A failure
+   * leaves the approval in place and is reported; the admin retries with POST /admin/credentials/issuances.
+   */
+  async function prepareAfterApproval(applicationId: number, wallet: string | null) {
+    try {
+      await assertCareerOwner(deps, wallet);
+      const i = await prepareIssuance(deps, applicationId);
+      return { issuance: issuanceView(i, career, false), preparation: { prepared: true as const } };
+    } catch (e) {
+      if (e instanceof AppError) return { issuance: null, preparation: { prepared: false as const, code: e.code, message: e.message } };
+      // unexpected errors (IPFS service, node): logged here, generic message to the client
+      deps.log("issuance preparation after approval failed", { applicationId, error: (e as Error).message });
+      return { issuance: null, preparation: { prepared: false as const, code: "PREPARATION_FAILED", message: "Preparing the issuance failed; try again" } };
+    }
+  }
 
   // ---------------------------------------------------------------------------------- admin issuance
   router.post("/admin/credentials/issuances", ...admin, async (req, res) => {

@@ -21,7 +21,8 @@
  *   4. backend checks of the call (createJob / approve / hireWorker: postings/relay-checks.ts;
  *      revokeByHolder: the caller's own token)
  *   5. one unfinished request per user at a time (sequential per user)
- *   6. per-user limits over the last 24 h (worker / employer general calls, faucet per account)
+ *   6. per-user limits over the last 24 h (worker / employer general calls; faucet per worker account —
+ *      employers' faucet calls are not counted, DECISIONS.md §16 2026-11-29; the platform spend cap still applies)
  *   7. signature recovered at the current forwarder nonce = from, Forwarder.verify; a request already used
  *      is recognised by its signature hash; the EIP-712 digest (domain + nonce) is unique (duplicates refused)
  *   then in the single in-process send queue (one relayer transaction at a time):
@@ -136,6 +137,8 @@ export function relayService(deps: RelayDeps) {
     const general = rows.filter((r) => kindOf(r.functionName) === "general");
     const faucet = rows.filter((r) => kindOf(r.functionName) === "faucet");
     const limit = user.role === "EMPLOYER" ? deps.limits.employerDailyLimit : user.role === "WORKER" ? deps.limits.workerDailyLimit : 0;
+    // employers need test tokens for every deposit: their faucet calls are unlimited (null); workers keep the limit
+    const faucetLimit = user.role === "EMPLOYER" ? null : deps.limits.faucetDailyLimit;
     // when the limit is reached: the moment the oldest counted request leaves the 24 h window
     const nextAt = (list: { requestedAt: Date }[], max: number) => (list.length >= max && list.length > 0 ? new Date(list[list.length - max].requestedAt.getTime() + DAY_MS).toISOString() : null);
     return {
@@ -144,9 +147,9 @@ export function relayService(deps: RelayDeps) {
       generalRemaining: Math.max(0, limit - general.length),
       generalNextAt: nextAt(general, Math.max(limit, 1)),
       faucet: faucet.length,
-      faucetLimit: deps.limits.faucetDailyLimit,
-      faucetAvailable: faucet.length < deps.limits.faucetDailyLimit,
-      faucetNextAt: nextAt(faucet, Math.max(deps.limits.faucetDailyLimit, 1)),
+      faucetLimit,
+      faucetAvailable: faucetLimit === null || faucet.length < faucetLimit,
+      faucetNextAt: faucetLimit === null ? null : nextAt(faucet, Math.max(faucetLimit, 1)),
     };
   }
 
@@ -280,7 +283,7 @@ export function relayService(deps: RelayDeps) {
     // 6. limits
     const u = await usage(user);
     if (call.rule.kind === "general" && u.general >= u.generalLimit) throw relayError(429, "RELAY_LIMIT", `Daily sponsored request limit reached (${u.generalLimit} per 24 h)`);
-    if (call.rule.kind === "faucet" && u.faucet >= u.faucetLimit) throw relayError(429, "RELAY_FAUCET_LIMIT", `Faucet limit reached (${u.faucetLimit} per 24 h)`);
+    if (call.rule.kind === "faucet" && u.faucetLimit !== null && u.faucet >= u.faucetLimit) throw relayError(429, "RELAY_FAUCET_LIMIT", `Faucet limit reached (${u.faucetLimit} per 24 h)`);
     // 7. signature
     const nonce = await chainRead(() => net.nonce(req.from));
     if (recoverSigner(net.domain, req, nonce) !== getAddress(req.from)) {
@@ -320,7 +323,7 @@ export function relayService(deps: RelayDeps) {
     if (busy !== null) throw relayError(409, "RELAY_BUSY", "Your previous sponsored request is still being processed");
     const u = await usage(user);
     if (call.rule.kind === "general" && u.general >= u.generalLimit) throw relayError(429, "RELAY_LIMIT", `Daily sponsored request limit reached (${u.generalLimit} per 24 h)`);
-    if (call.rule.kind === "faucet" && u.faucet >= u.faucetLimit) throw relayError(429, "RELAY_FAUCET_LIMIT", `Faucet limit reached (${u.faucetLimit} per 24 h)`);
+    if (call.rule.kind === "faucet" && u.faucetLimit !== null && u.faucet >= u.faucetLimit) throw relayError(429, "RELAY_FAUCET_LIMIT", `Faucet limit reached (${u.faucetLimit} per 24 h)`);
     const done = await db.relayRequest.updateMany({ where: { id, status: row.status }, data: { status: "RECEIVED", failureReason: null, txHash: null, blockNumber: null, gasUsed: null, gasCostWei: null } });
     if (done.count !== 1) throw relayError(409, "INVALID_STATE", "The request changed meanwhile");
     return submit(id, req, call);

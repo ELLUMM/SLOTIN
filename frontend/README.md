@@ -10,8 +10,9 @@ npm run typecheck
 npm run build
 ```
 
-Every user transaction goes through `src/lib/tx.ts` `sendTx()` (direct MetaMask transaction in the MVP;
-gas sponsoring can replace its inside later). The JWT is kept in sessionStorage.
+Worker and employer transactions are gas-sponsored: the wallet signs an EIP-712 ForwardRequest and the
+backend relayer submits it (`src/lib/relay.ts` `relayTx()`). Only admin transactions are sent directly from
+MetaMask (`src/lib/tx.ts` `sendTx()`). The JWT is kept in sessionStorage.
 
 ## M1 browser check (`/dev/crypto-check`, no backend needed)
 

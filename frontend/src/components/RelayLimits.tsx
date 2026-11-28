@@ -54,6 +54,29 @@ export function faucetBlockedReason(l: RelayLimits | null): string | null {
   return null;
 }
 
+/**
+ * "가스비 대납 잔여" card: remaining general sponsored calls (rolling 24 h). The test-token faucet and balance
+ * are in the header account menu ("테스트 토큰 받기"). Admin accounts are never sponsored.
+ */
+export function GasCard() {
+  const { user } = useSession();
+  const limits = useRelayLimits();
+  if (user?.role === "ADMIN") return null;
+  const u = limits?.usage;
+  return (
+    <div className="card">
+      <div className="row">
+        <b>가스비 대납 잔여</b>
+        <b>{u ? `${u.generalRemaining} / ${u.generalLimit}회` : "조회 중"}</b>
+      </div>
+      <div className="bar" aria-hidden="true">
+        <span style={{ width: u ? `${(u.generalRemaining / Math.max(1, u.generalLimit)) * 100}%` : "0%" }} />
+      </div>
+      <p className="muted small">{u && u.generalRemaining === 0 ? `다음 가능 ${fmt(u.generalNextAt)}` : "최근 24시간 기준"}</p>
+    </div>
+  );
+}
+
 export function RelayLimitsPanel({ limits }: { limits: RelayLimits | null }) {
   if (limits === null) return <p className="muted">가스비 대납 한도 조회 중…</p>;
   const u = limits.usage;

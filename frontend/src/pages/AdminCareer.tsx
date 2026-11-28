@@ -1,23 +1,22 @@
 /**
- * Admin career screens (DECISIONS.md §15.2-15.7, §15.14): review applications (evidence PDF, manual career
- * entry, approve / reject), prepare issuances, send issue / update with the admin's MetaMask (sendTx) and
- * report the hash, and revoke with an off-chain reason (code + details, never on-chain).
+ * Admin "경력 심사·발급" (DECISIONS.md §15.2-15.7): review applications (evidence PDF, manual career entry,
+ * approve / reject), prepare issuances, send issue / update with the admin's MetaMask (sendTx) and report the
+ * hash. Revocations are in "SBT 관리".
  */
 import { Interface } from "ethers";
 import { useEffect, useState } from "react";
 import { useSession } from "../App.tsx";
-import { api, appConfig, downloadBlobUrl } from "../lib/api.ts";
+import { Card, Empty, Metrics, PageTitle, Tag, type Tone, Toast, useMessage } from "../components/ui.tsx";
+import { WalletBanner } from "../components/WalletBanner.tsx";
+import { api, ApiError, appConfig, downloadBlobUrl } from "../lib/api.ts";
+import { koreanApiMessage } from "../lib/api-errors.ts";
 import { CAREER_ABI } from "../lib/career-chain.ts";
+import { dateTime } from "../lib/format.ts";
+import { CATEGORY } from "../lib/jobs.ts";
 import { sendTx } from "../lib/tx.ts";
 import { connectLinkedWallet } from "../lib/wallet.ts";
-import { WalletBanner } from "../components/WalletBanner.tsx";
 
-const iface = new Interface(CAREER_ABI);
-const REASONS = [
-  ["ISSUANCE_ERROR", "발급 오류 (SlotIn 측 입력·처리 오류, 증빙 자체는 정상)"],
-  ["INVALID_EVIDENCE", "증빙 부적합 (허위·위조·확인 불가·본인 아님)"],
-  ["OTHER", "기타 (상세 사유에 기재)"],
-] as const;
+export const careerIface = new Interface(CAREER_ABI);
 
 interface Item {
   workplaceName: string;
@@ -34,6 +33,7 @@ interface Application {
   items: { workplaceName: string; businessNumber: string | null; workCategoryCode: number; jobTitle: string | null; verifiedMonths: string[] }[];
   evidence: { id: number; deletedAt: string | null }[];
   createdAt: string;
+  worker?: { id: number; email: string; walletAddress: string | null };
 }
 interface Issuance {
   id: number;
@@ -43,38 +43,33 @@ interface Issuance {
   targetVersion: number;
   note: string | null;
   txHash: string | null;
+  createdAt: string;
   tx: { function: "issue" | "update"; owner: string; tokenId: string | null; expectedVersion: number; jsonHash: string; jsonCid: string; months: string; deadline: string; signature: string } | null;
-}
-interface Revocation {
-  id: number;
-  workerId: number;
-  tokenId: string;
-  state: string;
-  initiator: "ADMIN" | "HOLDER";
-  reasonCode: string;
-  reasonDetail: string | null;
-  note: string | null;
-  tx: { tokenId: string; expectedVersion: number } | null;
 }
 
 export const APPLICATION_LABEL: Record<string, string> = { PENDING: "심사 대기", APPROVED: "심사 승인", REJECTED: "반려", CANCELLED: "신청 취소" };
 export const ISSUANCE_LABEL: Record<string, string> = {
   PREPARED: "근로자 동의 대기",
-  CONSENTED: "동의 완료 · 관리자 트랜잭션 대기",
+  CONSENTED: "동의 완료 · 발급 전송 필요",
   SUBMITTED: "트랜잭션 확인 중",
   CONFIRMED: "온체인 반영 완료",
   STALE: "무효 (온체인 버전 변경)",
   EXPIRED: "만료 (동의 기한 경과)",
 };
-const REVOCATION_LABEL: Record<string, string> = { PREPARED: "사유 기록 · 트랜잭션 대기", SUBMITTED: "트랜잭션 확인 중", CONFIRMED: "철회 완료", STALE: "무효 (버전 변경)", CANCELLED: "취소" };
+const ISSUANCE_TONE: Record<string, Tone> = { PREPARED: "warn", CONSENTED: "warn", SUBMITTED: "blue", CONFIRMED: "ok", STALE: "gray", EXPIRED: "gray" };
+const TABS: [string, string][] = [
+  ["PENDING", "심사 대기"],
+  ["APPROVED", "승인"],
+  ["REJECTED", "반려"],
+  ["CANCELLED", "취소"],
+];
 
 // no default work category: the admin must choose it (a default once put convenience-store months under 카페)
 const emptyItem = (): Item => ({ workplaceName: "", businessNumber: "", workCategoryCode: 0, jobTitle: "", verifiedMonths: "" });
-const CATEGORY_NAMES = ["카페", "음식점", "편의점", "일반 소매", "기타"];
 
 /** Preview of the recognised months per category (same rule as the issuance: distinct workplace + category + month). */
 function previewMonths(items: Item[]): number[] {
-  const sets = CATEGORY_NAMES.map(() => new Set<string>());
+  const sets = CATEGORY.map(() => new Set<string>());
   for (const i of items) {
     if (i.workCategoryCode < 1 || i.workCategoryCode > 5) continue;
     const place = i.businessNumber.replace(/\D/g, "") || `name:${i.workplaceName.trim().normalize("NFC")}`;
@@ -85,35 +80,44 @@ function previewMonths(items: Item[]): number[] {
 
 export function AdminCareer() {
   const { user } = useSession();
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg, say] = useMessage();
   const [status, setStatus] = useState("PENDING");
   const [apps, setApps] = useState<Application[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
   const [current, setCurrent] = useState<Application | null>(null);
   const [subjectName, setSubjectName] = useState("");
   const [items, setItems] = useState<Item[]>([emptyItem()]);
   const [cross, setCross] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [issuances, setIssuances] = useState<Issuance[]>([]);
-  const [revocations, setRevocations] = useState<Revocation[]>([]);
-  const [rev, setRev] = useState({ workerId: "", reasonCode: "INVALID_EVIDENCE", reasonDetail: "" });
-  const [holders, setHolders] = useState<{ workerId: number; email: string; wallet: string; tokenId: string | null; status: string; version: number }[]>([]);
+  const [activeHolders, setActiveHolders] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  /** why preparing the issuance of an approved application failed (this page session only) */
+  const [prepError, setPrepError] = useState<Record<number, string>>({});
 
-  const say = (p: Promise<unknown>, ok?: string) => p.then(() => ok && setMsg(ok), (e: Error) => setMsg(`실패: ${e.message}`));
   async function refresh() {
-    setApps((await api<{ applications: Application[] }>("GET", `/admin/career-applications?status=${status}`)).applications);
+    const list = (await api<{ applications: Application[] }>("GET", `/admin/career-applications?status=${status}`)).applications;
+    setApps(list);
+    setPendingCount(status === "PENDING" ? list.length : (await api<{ applications: Application[] }>("GET", "/admin/career-applications?status=PENDING")).applications.length);
     setIssuances((await api<{ issuances: Issuance[] }>("GET", "/admin/credentials/issuances?state=ALL")).issuances);
-    setRevocations((await api<{ revocations: Revocation[] }>("GET", "/admin/credentials/revocations")).revocations);
-    setHolders((await api<{ holders: typeof holders }>("GET", "/admin/credentials/holders")).holders);
+    api<{ holders: { status: string }[] }>("GET", "/admin/credentials/holders").then((r) => setActiveHolders(r.holders.filter((h) => h.status === "ACTIVE").length), () => {});
   }
   useEffect(() => {
-    if (user?.role === "ADMIN") refresh().catch((e: Error) => setMsg(`실패: ${e.message}`));
+    setCurrent(null);
+    refresh().catch((e: Error) => setMsg(`실패: ${e.message}`));
   }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (user?.role !== "ADMIN") return <section>관리자 계정으로 로그인하세요.</section>;
+  if (user === null) return null;
 
+  const act = (p: () => Promise<unknown>, ok?: string) => {
+    setBusy(true);
+    return say(p(), ok).finally(() => setBusy(false));
+  };
   const select = async (id: number) => {
     const a = (await api<{ application: Application }>("GET", `/admin/career-applications/${id}`)).application;
     setCurrent(a);
     setSubjectName(a.subjectName ?? "");
+    setRejectReason("");
+    setCross(false);
     setItems(a.items.length ? a.items.map((i) => ({ workplaceName: i.workplaceName, businessNumber: i.businessNumber ?? "", workCategoryCode: i.workCategoryCode, jobTitle: i.jobTitle ?? "", verifiedMonths: i.verifiedMonths.join(",") })) : [emptyItem()]);
   };
   const itemsBody = () => {
@@ -121,193 +125,299 @@ export function AdminCareer() {
     if (items.some((i) => i.workCategoryCode < 1)) throw new Error("모든 경력의 업종을 선택하세요");
     if (items.some((i) => i.workplaceName.trim() === "" || i.verifiedMonths.trim() === "")) throw new Error("모든 경력의 사업장명과 근로 연월을 입력하세요");
     return {
-        subjectName,
-        confirmCrossCategory: cross || undefined,
-        items: items.map((i) => ({
-          workplaceName: i.workplaceName,
-          ...(i.businessNumber ? { businessNumber: i.businessNumber } : {}),
-          workCategoryCode: i.workCategoryCode,
-          ...(i.jobTitle ? { jobTitle: i.jobTitle } : {}),
-          verifiedMonths: i.verifiedMonths.split(",").map((m) => m.trim()).filter(Boolean),
-        })),
+      subjectName,
+      confirmCrossCategory: cross || undefined,
+      items: items.map((i) => ({
+        workplaceName: i.workplaceName,
+        ...(i.businessNumber ? { businessNumber: i.businessNumber } : {}),
+        workCategoryCode: i.workCategoryCode,
+        ...(i.jobTitle ? { jobTitle: i.jobTitle } : {}),
+        verifiedMonths: i.verifiedMonths.split(",").map((m) => m.trim()).filter(Boolean),
+      })),
     };
   };
+  const setItem = (k: number, patch: Partial<Item>) => setItems(items.map((x, j) => (j === k ? { ...x, ...patch } : x)));
   const save = () =>
     current &&
-    say(
-      (async () => {
-        await api("PUT", `/admin/career-applications/${current.id}/items`, itemsBody());
-        await select(current.id);
-      })(),
-      "저장했습니다.",
-    );
+    act(async () => {
+      await api("PUT", `/admin/career-applications/${current.id}/items`, itemsBody());
+      await select(current.id);
+    }, "저장했습니다.");
   /** approval always saves what is on screen first (approving unsaved input failed before) */
   const approve = () =>
     current &&
-    say(
-      (async () => {
-        const m = previewMonths(items);
-        if (!confirm(`이 내용으로 저장 후 승인합니다.\n업종별 인정 개월 수: ${m.map((x, i) => `${CATEGORY_NAMES[i]} ${x}`).join(" / ")}`)) return;
-        await api("PUT", `/admin/career-applications/${current.id}/items`, itemsBody());
-        await api("POST", `/admin/career-applications/${current.id}/approve`, {});
-        await refresh();
+    act(async () => {
+      const m = previewMonths(items);
+      if (!confirm(`이 내용으로 저장 후 승인합니다.\n업종별 인정 개월 수: ${m.map((x, i) => `${CATEGORY[i]} ${x}`).join(" / ")}`)) return;
+      await api("PUT", `/admin/career-applications/${current.id}/items`, itemsBody());
+      // the approval also prepares the issuance; a failed preparation keeps the approval
+      const r = await api<{ preparation: { prepared: true } | { prepared: false; code: string; message: string } }>("POST", `/admin/career-applications/${current.id}/approve`, {});
+      await refresh();
+      if (r.preparation.prepared) {
+        setPrepError(({ [current.id]: _, ...rest }) => rest);
         setCurrent(null);
-      })(),
-      "저장 후 승인했습니다.",
-    );
-  const act = (path: string, body: unknown, ok: string) => say(api("POST", path, body).then(refresh).then(() => setCurrent(null)), ok);
+        setMsg("저장 후 승인하고 발급을 준비했습니다 (근로자 동의 대기).");
+      } else {
+        const reason = koreanApiMessage(r.preparation.code, r.preparation.message);
+        setPrepError((e) => ({ ...e, [current.id]: reason }));
+        await select(current.id);
+        setMsg(`승인했지만 발급 준비에 실패했습니다: ${reason} 원인을 해결한 뒤 "다시 준비"를 누르세요.`);
+      }
+    });
+  /** retry of the preparation for an approved application (POST /admin/credentials/issuances) */
+  const prepare = (appId: number) =>
+    act(async () => {
+      try {
+        await api("POST", "/admin/credentials/issuances", { applicationId: appId });
+      } catch (e) {
+        if (e instanceof ApiError) setPrepError((x) => ({ ...x, [appId]: e.message }));
+        throw e;
+      }
+      setPrepError(({ [appId]: _, ...rest }) => rest);
+      setCurrent(null);
+      await refresh();
+    }, "발급을 준비했습니다 (근로자 동의 대기).");
+  const post = (path: string, body: unknown, ok: string) =>
+    act(async () => {
+      await api("POST", path, body);
+      setCurrent(null);
+      await refresh();
+    }, ok);
 
   /** issue / update with the admin's MetaMask, then report the hash (the backend only reads the chain). */
   const send = (i: Issuance) =>
-    say(
-      (async () => {
-        const cfg = await appConfig();
-        const signer = await connectLinkedWallet(user!.walletAddress ?? "", cfg.chainId);
-        const t = i.tx!;
-        const data =
-          t.function === "issue"
-            ? iface.encodeFunctionData("issue", [t.owner, t.jsonHash, t.jsonCid, t.months, t.deadline, t.signature])
-            : iface.encodeFunctionData("update", [t.tokenId, t.expectedVersion, t.jsonHash, t.jsonCid, t.months, t.deadline, t.signature]);
-        const r = await sendTx(signer, { to: cfg.careerSBT!.address, data, label: t.function === "issue" ? "경력증명 발급" : "경력증명 갱신", expectedFrom: user!.walletAddress });
-        await api("POST", `/admin/credentials/issuances/${i.id}/submitted`, { txHash: r.hash });
-        await refresh();
-      })(),
-      "트랜잭션을 보내고 보고했습니다.",
-    );
-  const revoke = (r: Revocation) =>
-    say(
-      (async () => {
-        const cfg = await appConfig();
-        const signer = await connectLinkedWallet(user!.walletAddress ?? "", cfg.chainId);
-        const tx = await sendTx(signer, { to: cfg.careerSBT!.address, data: iface.encodeFunctionData("revoke", [r.tx!.tokenId, r.tx!.expectedVersion]), label: "경력증명 철회", expectedFrom: user!.walletAddress });
-        await api("POST", `/admin/credentials/revocations/${r.id}/submitted`, { txHash: tx.hash });
-        await refresh();
-      })(),
-      "철회 트랜잭션을 보내고 보고했습니다. 사유는 체인에 기록되지 않습니다.",
-    );
+    act(async () => {
+      const cfg = await appConfig();
+      const signer = await connectLinkedWallet(user.walletAddress ?? "", cfg.chainId);
+      const t = i.tx!;
+      const data =
+        t.function === "issue"
+          ? careerIface.encodeFunctionData("issue", [t.owner, t.jsonHash, t.jsonCid, t.months, t.deadline, t.signature])
+          : careerIface.encodeFunctionData("update", [t.tokenId, t.expectedVersion, t.jsonHash, t.jsonCid, t.months, t.deadline, t.signature]);
+      const r = await sendTx(signer, { to: cfg.careerSBT!.address, data, label: t.function === "issue" ? "경력증명 발급" : "경력증명 갱신", expectedFrom: user.walletAddress });
+      await api("POST", `/admin/credentials/issuances/${i.id}/submitted`, { txHash: r.hash });
+      await refresh();
+    }, "트랜잭션을 보내고 보고했습니다.");
+
+  const preview = previewMonths(items);
+  const issuanceOf = (appId: number) => issuances.filter((i) => i.applicationId === appId).at(-1);
 
   return (
     <>
       <WalletBanner linked={user.walletAddress} />
-      <section>
-        <h2>경력 신청 심사</h2>
-        <p className="muted">신청 상태는 서류 심사 결과이며, 경력증명(SBT)의 발급·유효 상태와는 별개입니다. 발급은 아래 "경력증명(SBT) 발급"에서 진행합니다.</p>
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          {["PENDING", "APPROVED", "REJECTED", "CANCELLED"].map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
-        <ul>
-          {apps.map((a) => (
-            <li key={a.id}>
-              신청 #{a.id} · 근로자 {a.workerId} · 신청 상태: {APPLICATION_LABEL[a.status] ?? a.status} · {a.createdAt.slice(0, 10)} <button onClick={() => say(select(a.id))}>열기</button>
-              {a.status === "APPROVED" && <button onClick={() => act("/admin/credentials/issuances", { applicationId: a.id }, "발급을 준비했습니다 (근로자 동의 대기).")}>발급 준비</button>}
-            </li>
-          ))}
-        </ul>
-      </section>
+      <PageTitle title="경력 심사·발급" />
+      <Metrics
+        items={[
+          { label: "심사 대기", value: pendingCount },
+          { label: "근로자 동의 대기", value: issuances.filter((i) => i.state === "PREPARED").length },
+          { label: "발급 전송 필요", value: issuances.filter((i) => i.state === "CONSENTED").length, warn: issuances.some((i) => i.state === "CONSENTED") },
+          { label: "유효 경력증명", value: activeHolders ?? "-" },
+        ]}
+      />
+      <div className="split">
+        <div className="card pad-0">
+          <div className="tabs" role="tablist" aria-label="신청 상태">
+            {TABS.map(([v, l]) => (
+              <button key={v} type="button" role="tab" aria-selected={status === v} className={status === v ? "on" : ""} onClick={() => setStatus(v)}>
+                {l}
+                {v === status ? ` ${apps.length}` : ""}
+              </button>
+            ))}
+          </div>
+          {apps.length === 0 && <Empty>해당 상태의 신청이 없습니다.</Empty>}
+          {apps.map((a) => {
+            const iss = issuanceOf(a.id);
+            return (
+              <button key={a.id} type="button" className={`list-item ${current?.id === a.id ? "on" : ""}`} aria-current={current?.id === a.id} onClick={() => say(select(a.id))}>
+                <span className="t">{a.worker?.email ?? `근로자 #${a.workerId}`}</span>
+                <span className="s">
+                  신청 #{a.id} · 증빙 {a.evidence.length}건 · {dateTime(a.createdAt)}
+                  {iss ? ` · ${ISSUANCE_LABEL[iss.state] ?? iss.state}` : a.status === "APPROVED" ? " · 발급 준비 전" : ""}
+                </span>
+              </button>
+            );
+          })}
+        </div>
 
-      {current && (
-        <section>
-          <h2>신청 #{current.id}</h2>
-          {current.evidence.map((f) => (
-            <button key={f.id} disabled={f.deletedAt !== null} onClick={() => say(downloadBlobUrl(`/files/${f.id}`).then((u) => window.open(u, "_blank")))}>
-              증빙 PDF 열기
-            </button>
-          ))}
-          <label>성명 (증빙 기재)</label>
-          <input value={subjectName} onChange={(e) => setSubjectName(e.target.value)} />
-          {items.map((it, k) => (
-            <div key={k} style={{ borderTop: "1px solid #dde1e8", marginTop: 8 }}>
-              <label>사업장명 / 사업자등록번호(선택)</label>
-              <input value={it.workplaceName} onChange={(e) => setItems(items.map((x, j) => (j === k ? { ...x, workplaceName: e.target.value } : x)))} />
-              <input value={it.businessNumber} placeholder="000-00-00000" onChange={(e) => setItems(items.map((x, j) => (j === k ? { ...x, businessNumber: e.target.value } : x)))} />
-              <label>업종 / 직무(선택)</label>
-              <select value={it.workCategoryCode} onChange={(e) => setItems(items.map((x, j) => (j === k ? { ...x, workCategoryCode: Number(e.target.value) } : x)))}>
-                <option value={0}>업종 선택</option>
-                {CATEGORY_NAMES.map((c, j) => (
-                  <option key={j} value={j + 1}>
-                    {j + 1} {c}
-                  </option>
-                ))}
-              </select>
-              <input value={it.jobTitle} onChange={(e) => setItems(items.map((x, j) => (j === k ? { ...x, jobTitle: e.target.value } : x)))} />
-              <label>근로 기록이 있는 달 (YYYY-MM, 쉼표로 구분)</label>
-              <input value={it.verifiedMonths} onChange={(e) => setItems(items.map((x, j) => (j === k ? { ...x, verifiedMonths: e.target.value } : x)))} />
-            </div>
-          ))}
-          <button onClick={() => setItems([...items, emptyItem()])}>경력 추가</button>
-          <label>
-            <input type="checkbox" style={{ width: "auto" }} checked={cross} onChange={(e) => setCross(e.target.checked)} /> 같은 사업장·같은 달의 다른 업종 근무를 증빙으로 확인함
-          </label>
-          <p className="muted">
-            업종별 인정 개월 수 미리보기 (사업장·업종·연월 중복 제거): {previewMonths(items).map((m, i) => `${CATEGORY_NAMES[i]} ${m}`).join(" / ")}
-          </p>
-          <button onClick={save}>저장</button>
-          <button onClick={approve}>저장 후 승인</button>
-          <label>반려 사유</label>
-          <input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
-          <button onClick={() => act(`/admin/career-applications/${current.id}/reject`, { reason: rejectReason }, "반려했습니다 (임시 자료 삭제).")}>반려</button>
-        </section>
-      )}
-
-      <section>
-        <h2>경력증명(SBT) 발급</h2>
-        <ul>
-          {issuances.map((i) => (
-            <li key={i.id}>
-              발급 #{i.id} · 신청 #{i.applicationId} · {i.kind === "ISSUE" ? "최초 발급" : "갱신·재활성화"} v{i.targetVersion} · 발급 상태: {ISSUANCE_LABEL[i.state] ?? i.state}
-              {i.note && <span className="muted"> ({i.note})</span>}
-              {i.state === "CONSENTED" && i.tx && <button onClick={() => send(i)}>MetaMask로 {i.tx.function === "issue" ? "발급" : "갱신"}</button>}
-              {["SUBMITTED", "CONSENTED", "PREPARED"].includes(i.state) && <button onClick={() => say(api("POST", `/admin/credentials/issuances/${i.id}/reconcile`).then(refresh))}>체인 다시 확인</button>}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section>
-        <h2>철회</h2>
-        <p className="muted">철회 사유는 SlotIn DB에만 기록되며 관리자와 해당 근로자만 볼 수 있습니다. 체인에는 철회 여부만 남습니다.</p>
-        <p className="muted">근로자는 관리자 승인 없이 자신의 경력증명을 직접 철회할 수 있습니다(아래 목록에 "본인 철회"로 표시, 사유는 선택). 관리자 철회는 아래에서 사유를 기록한 뒤 관리자 지갑으로 직접 보냅니다.</p>
-        <h3>관리자 철회</h3>
-        <label>철회 대상 근로자 (유효한 경력증명 보유자만 선택 가능)</label>
-        <select value={rev.workerId} onChange={(e) => setRev({ ...rev, workerId: e.target.value })}>
-          <option value="">근로자 선택</option>
-          {holders.map((h) => (
-            <option key={h.workerId} value={h.workerId} disabled={h.status !== "ACTIVE"}>
-              {h.email} · {h.wallet.slice(0, 8)}… · {h.tokenId ? `토큰 #${h.tokenId} v${h.version} ${h.status === "ACTIVE" ? "유효" : "철회됨"}` : "경력증명 없음"}
-            </option>
-          ))}
-        </select>
-        <label>사유 코드</label>
-        <select value={rev.reasonCode} onChange={(e) => setRev({ ...rev, reasonCode: e.target.value })}>
-          {REASONS.map(([c, t]) => (
-            <option key={c} value={c}>
-              {t}
-            </option>
-          ))}
-        </select>
-        <label>상세 사유</label>
-        <textarea value={rev.reasonDetail} onChange={(e) => setRev({ ...rev, reasonDetail: e.target.value })} />
-        <button disabled={rev.workerId === ""} onClick={() => act("/admin/credentials/revocations", { workerId: Number(rev.workerId), reasonCode: rev.reasonCode, reasonDetail: rev.reasonDetail }, "철회 사유를 기록했습니다. MetaMask로 철회를 보내세요.")}>사유 기록</button>
-        <ul>
-          {revocations.map((r) => (
-            <li key={r.id}>
-              철회 #{r.id} · {r.initiator === "HOLDER" ? "본인 철회" : "관리자 철회"} · 근로자 {r.workerId} · 토큰 #{r.tokenId} · {r.reasonCode}
-              {r.reasonDetail && ` (${r.reasonDetail})`} · {REVOCATION_LABEL[r.state] ?? r.state}
-              {r.note && <span className="muted"> ({r.note})</span>}
-              {r.state === "PREPARED" && r.tx && (
+        <Card>
+          {current === null ? (
+            <Empty>신청을 선택하세요.</Empty>
+          ) : (
+            <div className="stack">
+              <div className="row">
+                <h2>
+                  {current.worker?.email ?? `근로자 #${current.workerId}`} · 신청 #{current.id}
+                </h2>
+                <div className="actions">
+                  <Tag tone={current.status === "PENDING" ? "warn" : current.status === "APPROVED" ? "ok" : "gray"}>{APPLICATION_LABEL[current.status] ?? current.status}</Tag>
+                  {current.evidence.map((f) => (
+                    <button key={f.id} type="button" className="btn small" disabled={f.deletedAt !== null} onClick={() => say(downloadBlobUrl(`/files/${f.id}`).then((u) => window.open(u, "_blank")))}>
+                      증빙 PDF {f.deletedAt ? "(삭제됨)" : "열기"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {current.status === "APPROVED" &&
+                (() => {
+                  const iss = issuanceOf(current.id);
+                  // no issuance yet (failed or interrupted preparation) or an expired / stale one: prepare again
+                  const retry = iss === undefined || iss.state === "EXPIRED" || iss.state === "STALE";
+                  const failed = prepError[current.id];
+                  return (
+                    <div className="inner row">
+                      <span className={failed ? "fail" : undefined}>
+                        {failed ? `발급 준비 실패: ${failed}` : iss ? `발급 상태: ${ISSUANCE_LABEL[iss.state] ?? iss.state}` : "승인됐지만 발급 준비가 완료되지 않았습니다."}
+                      </span>
+                      {retry && (
+                        <button type="button" className="btn primary small" disabled={busy} onClick={() => prepare(current.id)}>
+                          다시 준비
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+              <label className="field">
+                성명 (증빙 기재)
+                <input value={subjectName} disabled={current.status !== "PENDING"} onChange={(e) => setSubjectName(e.target.value)} />
+              </label>
+              <h3>경력 항목</h3>
+              {items.map((it, k) => (
+                <div key={k} className="soft">
+                  <div className="grid2">
+                    <label className="field">
+                      사업장명
+                      <input value={it.workplaceName} disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { workplaceName: e.target.value })} />
+                    </label>
+                    <label className="field">
+                      사업자등록번호 (선택)
+                      <input value={it.businessNumber} placeholder="000-00-00000" disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { businessNumber: e.target.value })} />
+                    </label>
+                    <label className="field">
+                      업종
+                      <select value={it.workCategoryCode} disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { workCategoryCode: Number(e.target.value) })}>
+                        <option value={0}>업종 선택</option>
+                        {CATEGORY.map((c, j) => (
+                          <option key={j} value={j + 1}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      직무 (선택)
+                      <input value={it.jobTitle} disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { jobTitle: e.target.value })} />
+                    </label>
+                  </div>
+                  <label className="field">
+                    근로 기록이 있는 달
+                    <input value={it.verifiedMonths} placeholder="2025-03, 2025-04" disabled={current.status !== "PENDING"} onChange={(e) => setItem(k, { verifiedMonths: e.target.value })} />
+                    <span className="hint">YYYY-MM, 쉼표로 구분</span>
+                  </label>
+                  {current.status === "PENDING" && items.length > 1 && (
+                    <button type="button" className="link plain small" onClick={() => setItems(items.filter((_, j) => j !== k))}>
+                      항목 삭제
+                    </button>
+                  )}
+                </div>
+              ))}
+              {current.status === "PENDING" && (
                 <>
-                  <button onClick={() => revoke(r)}>MetaMask로 철회</button>
-                  <button onClick={() => say(api("POST", `/admin/credentials/revocations/${r.id}/cancel`).then(refresh))}>취소</button>
+                  <div>
+                    <button type="button" className="btn small" onClick={() => setItems([...items, emptyItem()])}>
+                      항목 추가
+                    </button>
+                  </div>
+                  <label className="check">
+                    <input type="checkbox" checked={cross} onChange={(e) => setCross(e.target.checked)} />
+                    같은 사업장·같은 달의 다른 업종 근무를 증빙으로 확인함
+                  </label>
                 </>
               )}
-              {r.state === "SUBMITTED" && <button onClick={() => say(api("POST", `/admin/credentials/revocations/${r.id}/reconcile`).then(refresh))}>체인 다시 확인</button>}
-            </li>
-          ))}
-        </ul>
-      </section>
-      {msg && <p className={msg.startsWith("실패") ? "fail" : "ok"}>{msg}</p>}
+              <div className="soft">
+                <span className="muted small">업종별 인정 개월 (사업장·업종·연월 중복 제거) </span>
+                <br />
+                {preview.map((m, i) => (
+                  <span key={i}>
+                    {CATEGORY[i]} <b>{m}개월</b>
+                    {i < 4 ? " · " : ""}
+                  </span>
+                ))}
+              </div>
+              {current.status === "PENDING" && (
+                <>
+                  <label className="field">
+                    반려 사유
+                    <input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
+                  </label>
+                  <div className="actions right">
+                    <button type="button" className="btn danger" disabled={busy} onClick={() => post(`/admin/career-applications/${current.id}/reject`, { reason: rejectReason }, "반려했습니다 (임시 자료 삭제).")}>
+                      반려
+                    </button>
+                    <button type="button" className="btn" disabled={busy} onClick={save}>
+                      저장
+                    </button>
+                    <button type="button" className="btn primary" disabled={busy} onClick={approve}>
+                      저장 후 승인
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <Card title="경력증명(SBT) 발급" className="gap-top">
+        {issuances.length === 0 ? (
+          <Empty>발급 내역이 없습니다.</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>발급</th>
+                  <th>구분</th>
+                  <th>준비일</th>
+                  <th>상태</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {[...issuances].reverse().map((i) => (
+                  <tr key={i.id}>
+                    <td>
+                      발급 #{i.id} · 신청 #{i.applicationId}
+                    </td>
+                    <td>
+                      {i.kind === "ISSUE" ? "최초 발급" : "갱신·재활성화"} v{i.targetVersion}
+                    </td>
+                    <td>{dateTime(i.createdAt)}</td>
+                    <td>
+                      <Tag tone={ISSUANCE_TONE[i.state] ?? "gray"}>{ISSUANCE_LABEL[i.state] ?? i.state}</Tag>
+                      {i.note && <span className="muted small"> {i.note}</span>}
+                    </td>
+                    <td className="right">
+                      <div className="actions">
+                        {i.state === "CONSENTED" && i.tx && (
+                          <button type="button" className="btn small dark" disabled={busy} onClick={() => send(i)}>
+                            {i.tx.function === "issue" ? "발급" : "갱신"} (MetaMask)
+                          </button>
+                        )}
+                        {["SUBMITTED", "CONSENTED", "PREPARED"].includes(i.state) && (
+                          <button type="button" className="btn small" disabled={busy} onClick={() => act(() => api("POST", `/admin/credentials/issuances/${i.id}/reconcile`).then(refresh))}>
+                            체인 다시 확인
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <Toast msg={msg} onClose={() => setMsg("")} />
     </>
   );
 }

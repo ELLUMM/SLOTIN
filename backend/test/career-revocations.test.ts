@@ -45,10 +45,13 @@ describe("career credential revocation: off-chain reason, confirmation, access",
   async function issue(months = ITEMS.items[0].verifiedMonths) {
     const id = (await sendForm(api, "/career-applications", worker, {}, [doc()])).body.application.id;
     await req("PUT", `/admin/career-applications/${id}/items`, { ...ITEMS, items: [{ ...ITEMS.items[0], verifiedMonths: months }] }, admin);
-    await req("POST", `/admin/career-applications/${id}/approve`, {}, admin);
+    const approved = await req("POST", `/admin/career-applications/${id}/approve`, {}, admin);
     if ((await db.encryptionKey.count()) === 0) await req("PUT", "/encryption-key", await keyRegistration(w, worker.id, chain), worker);
-    const p = await req("POST", "/admin/credentials/issuances", { applicationId: id }, admin);
-    assert.equal(p.status, 201, JSON.stringify(p.body));
+    // with the key already registered the approval prepares the issuance itself
+    if (approved.body.issuance === null) {
+      const p = await req("POST", "/admin/credentials/issuances", { applicationId: id }, admin);
+      assert.equal(p.status, 201, JSON.stringify(p.body));
+    }
     const i = (await req("GET", "/credentials/issuances", undefined, worker)).body.issuances.at(-1);
     const c = await workerConsent(w, career.ipfs, chain, i);
     assert.equal((await req("POST", `/credentials/issuances/${i.id}/consent`, c.body, worker)).status, 200);

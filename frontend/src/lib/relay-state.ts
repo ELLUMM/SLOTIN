@@ -95,3 +95,49 @@ export class AccountScopedCache<T> {
     for (const fn of this.listeners) fn();
   }
 }
+
+/** Key of a forwarder nonce: the same wallet has separate nonces per chain and per Forwarder contract. */
+export function nonceKey(chainId: number, forwarder: string, wallet: string): string {
+  return `${chainId}:${forwarder.toLowerCase()}:${wallet.toLowerCase()}`;
+}
+
+/**
+ * Lowest forwarder nonce the next signature may use, per nonceKey: after a sponsored request succeeded with
+ * nonce n, the next one is at least n + 1. A wallet provider that has not caught up with the latest block
+ * still reports n; signing with it would be refused (RELAY_INVALID_SIGNATURE), so the caller waits until the
+ * provider reports at least the floor — or stops before asking for a signature. Only a lower bound: the
+ * contract's nonce (read through the provider) stays the value that is signed.
+ */
+export class NonceFloor {
+  private readonly floors = new Map<string, bigint>();
+  /** a request signed with `used` succeeded on-chain */
+  record(key: string, used: bigint | string): void {
+    const next = BigInt(used) + 1n;
+    if (next > (this.floors.get(key) ?? 0n)) this.floors.set(key, next);
+  }
+  floor(key: string): bigint {
+    return this.floors.get(key) ?? 0n;
+  }
+  reset(): void {
+    this.floors.clear();
+  }
+}
+
+/** Reads the nonce until it is at least `floor`; the value read, or null after the timeout (read errors retried). */
+export async function waitForNonce(read: () => Promise<bigint>, floor: bigint, opts: WaitOptions = {}): Promise<bigint | null> {
+  const timeout = opts.timeoutMs ?? 20_000;
+  const interval = opts.intervalMs ?? 1_000;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const end = now() + timeout;
+  for (;;) {
+    try {
+      const n = await read();
+      if (n >= floor) return n;
+    } catch {
+      /* provider hiccup: retry until the timeout */
+    }
+    if (now() >= end) return null;
+    await sleep(interval);
+  }
+}

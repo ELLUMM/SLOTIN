@@ -1,9 +1,12 @@
 /**
- * Live check of MetaMask against the signed-in account: shows a warning (and how to fix it) when the current
- * MetaMask account is not the linked wallet or the network is not the expected chain. Reads eth_accounts
+ * Live check of MetaMask against the signed-in account: shows a warning (and how to fix it) when MetaMask is
+ * missing, the current MetaMask account is not the linked wallet or the network is not the expected chain.
+ * Nothing is shown when everything matches (the header already shows the linked wallet). Reads eth_accounts
  * only (no connection prompt) and follows accountsChanged / chainChanged.
  */
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
+import { shortAddr } from "../lib/format.ts";
 
 export function WalletBanner({ linked, chainId }: { linked: string | null; chainId?: number }) {
   const [account, setAccount] = useState<string | null>(null);
@@ -20,16 +23,20 @@ export function WalletBanner({ linked, chainId }: { linked: string | null; chain
     eth.on?.("accountsChanged", () => void read().catch(() => {}));
     eth.on?.("chainChanged", () => void read().catch(() => {}));
   }, []);
-  if (window.ethereum === undefined) return <p className="fail">MetaMask가 설치되어 있지 않습니다 (Chrome 확장 프로그램).</p>;
-  if (linked === null) return <p className="fail">이 계정에는 연결된 지갑이 없습니다. 먼저 지갑을 연결하세요.</p>;
-  if (account === null) return <p className="muted">MetaMask가 아직 이 사이트에 연결되지 않았습니다. 서명·트랜잭션 때 연결을 요청합니다. 연결된 지갑: {linked}</p>;
-  if (account.toLowerCase() !== linked.toLowerCase()) {
+  if (window.ethereum === undefined) return <div className="notice warn">MetaMask가 설치되어 있지 않습니다. Chrome 확장 프로그램을 설치하세요.</div>;
+  if (linked === null)
     return (
-      <p className="fail">
-        MetaMask 현재 계정 {account}은(는) 이 계정에 연결된 지갑 {linked}이(가) 아닙니다. MetaMask에서 연결된 지갑으로 전환하세요. 전환 전에는 서명·트랜잭션이 거부됩니다.
-      </p>
+      <div className="notice warn">
+        이 계정에는 연결된 지갑이 없습니다. <Link to="/wallet">지갑 연결</Link>
+      </div>
+    );
+  if (account !== null && account.toLowerCase() !== linked.toLowerCase()) {
+    return (
+      <div className="notice warn" role="alert">
+        MetaMask 현재 계정({shortAddr(account)})이 이 계정의 지갑({shortAddr(linked)})이 아닙니다. MetaMask에서 계정을 전환하세요. 전환 전에는 서명과 트랜잭션이 거부됩니다.
+      </div>
     );
   }
-  if (chainId !== undefined && chain !== null && chain !== chainId) return <p className="fail">MetaMask 네트워크(chainId {chain})를 {chainId}로 바꾸세요.</p>;
-  return <p className="ok">MetaMask 계정 확인됨: {account}</p>;
+  if (chainId !== undefined && chain !== null && chain !== chainId) return <div className="notice warn">MetaMask 네트워크(chainId {chain})를 {chainId}로 바꾸세요.</div>;
+  return null;
 }

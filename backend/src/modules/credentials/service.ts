@@ -14,7 +14,8 @@
  *     reconciler re-reads the chain at startup and periodically (also finds a registration whose
  *     transaction hash was never reported)
  *   - IPFS objects are unpinned only for an EXPIRED / STALE issuance after checking that its JSON hash
- *     was never registered, and for the previous version after a newer one is CONFIRMED
+ *     was never registered, for the previous version after a newer one is CONFIRMED, and for the
+ *     uploads of a preparation attempt that ended without an issuance row (never referenced)
  *   - no transaction is ever sent or re-sent by the backend
  */
 import fs from "node:fs/promises";
@@ -106,31 +107,35 @@ export async function prepareIssuance(deps: CredentialDeps, applicationId: numbe
     throw new AppError(500, "EVIDENCE_INTEGRITY", "The stored evidence file does not match its recorded SHA-256");
   }
   const workerKey = await importPublicKey(fromBase64Url(app.worker.encryptionKey.publicKey));
-  const pdfCid = await ipfs.put(await encryptFile(hpke, workerKey, pdf));
-  const doc = buildCredential(
-    {
-      chainId: career.chainId,
-      contract: career.address,
-      owner: wallet,
-      version: targetVersion,
-      subjectName: app.subjectName,
-      careers: app.items.map((i) => ({
-        workplaceName: i.workplaceName,
-        ...(i.businessNumber !== null ? { businessNumber: i.businessNumber } : {}),
-        workCategoryCode: i.workCategoryCode,
-        ...(i.jobTitle !== null ? { jobTitle: i.jobTitle } : {}),
-        verifiedMonths: i.verifiedMonths.split(","),
-      })),
-      evidence: { cid: pdfCid, sha256: recordedSha256 },
-      reviewedAt: app.reviewedAt.toISOString(),
-      salt: generateSalt(),
-    },
-    currentKstMonth(deps.now()),
-  );
-  const json = canonicalCredentialJson(doc);
-  const jsonHash = computeCredentialHash(doc, keccak256);
-  const jsonCid = await ipfs.put(await encryptFile(hpke, workerKey, new TextEncoder().encode(json)));
+  // every object this attempt uploads; removed again if the attempt ends without an issuance row
+  const uploaded: string[] = [];
   try {
+    const pdfCid = await ipfs.put(await encryptFile(hpke, workerKey, pdf));
+    uploaded.push(pdfCid);
+    const doc = buildCredential(
+      {
+        chainId: career.chainId,
+        contract: career.address,
+        owner: wallet,
+        version: targetVersion,
+        subjectName: app.subjectName,
+        careers: app.items.map((i) => ({
+          workplaceName: i.workplaceName,
+          ...(i.businessNumber !== null ? { businessNumber: i.businessNumber } : {}),
+          workCategoryCode: i.workCategoryCode,
+          ...(i.jobTitle !== null ? { jobTitle: i.jobTitle } : {}),
+          verifiedMonths: i.verifiedMonths.split(","),
+        })),
+        evidence: { cid: pdfCid, sha256: recordedSha256 },
+        reviewedAt: app.reviewedAt.toISOString(),
+        salt: generateSalt(),
+      },
+      currentKstMonth(deps.now()),
+    );
+    const json = canonicalCredentialJson(doc);
+    const jsonHash = computeCredentialHash(doc, keccak256);
+    const jsonCid = await ipfs.put(await encryptFile(hpke, workerKey, new TextEncoder().encode(json)));
+    uploaded.push(jsonCid);
     return await db.credentialIssuance.create({
       data: {
         applicationId,
@@ -150,9 +155,30 @@ export async function prepareIssuance(deps: CredentialDeps, applicationId: numbe
       },
     });
   } catch (e) {
-    await Promise.all([ipfs.unpin(pdfCid), ipfs.unpin(jsonCid)]); // never referenced
+    // JSON upload, document build or DB write failed (or another preparation won the race): nothing
+    // references this attempt's uploads, so they are unpinned before the original error is reported
+    await discardUploads(deps, uploaded, applicationId);
     if (isUniqueViolation(e)) throw new AppError(409, "ISSUANCE_IN_PROGRESS", "This worker already has an issuance in progress");
     throw e;
+  }
+}
+
+/**
+ * Unpins the objects of a preparation attempt that produced no issuance. Each upload is freshly encrypted
+ * (random file key and IV), so its CID is unique to the attempt; as a safeguard a CID still referenced by
+ * any issuance row (JSON or PDF) is kept anyway. A failed unpin never replaces the original error: it is
+ * logged with the CID only (public, no plaintext) and the ciphertext stays pinned without a DB record, to be
+ * removed by hand. Retrying the preparation is unaffected (it uploads new objects).
+ */
+async function discardUploads(deps: Pick<CredentialDeps, "db" | "ipfs" | "log">, cids: readonly string[], applicationId: number) {
+  for (const cid of cids) {
+    try {
+      const referenced = await deps.db.credentialIssuance.count({ where: { OR: [{ jsonCid: cid }, { pdfCid: cid }] } });
+      if (referenced > 0) continue;
+      await deps.ipfs.unpin(cid);
+    } catch (e) {
+      deps.log("unpinning an unused preparation upload failed; remove it manually", { applicationId, cid, error: (e as Error).message });
+    }
   }
 }
 

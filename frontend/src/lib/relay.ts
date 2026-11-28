@@ -15,7 +15,7 @@ import { Contract } from "ethers";
 import { api, ApiError, appConfig } from "./api.ts";
 import { TxError } from "./tx.ts";
 import { browserProvider, connectLinkedWallet } from "./wallet.ts";
-import { AccountScopedCache, signatureDeadline, waitForBlock } from "./relay-state.ts";
+import { AccountScopedCache, NonceFloor, nonceKey, signatureDeadline, waitForBlock, waitForNonce } from "./relay-state.ts";
 
 const FORWARD_REQUEST_TYPES = {
   ForwardRequest: [
@@ -40,6 +40,8 @@ export interface RelayView {
   failureReason: string | null;
   attemptCount: number;
   requestedAt: string;
+  /** forwarder nonce the request was signed with */
+  forwarderNonce: string;
 }
 
 export interface RelayLimits {
@@ -49,7 +51,8 @@ export interface RelayLimits {
     generalRemaining: number;
     generalNextAt: string | null;
     faucet: number;
-    faucetLimit: number;
+    /** null: not limited (employers) */
+    faucetLimit: number | null;
     faucetAvailable: boolean;
     faucetNextAt: string | null;
   };
@@ -59,6 +62,12 @@ export interface RelayLimits {
 
 /** Per-account cache of the caller's limits (reset on logout / account or wallet switch). */
 export const limitsStore = new AccountScopedCache<RelayLimits>();
+
+/** Lowest forwarder nonce the next signature may use, per wallet / chain / Forwarder (see NonceFloor). */
+export const nonceFloor = new NonceFloor();
+
+/** Fired after a sponsored transaction succeeded and the wallet's provider has seen its block (balances may have changed). */
+export const CHAIN_UPDATED_EVENT = "slotin:chain-updated";
 
 export interface RelayTx {
   /** contract address */
@@ -88,7 +97,18 @@ export async function relayTx(req: RelayTx, onStatus?: (text: string) => void): 
     const signer = await connectLinkedWallet(req.linked, cfg.chainId);
     const provider = browserProvider();
     const forwarder = new Contract(cfg.contracts.Forwarder.address, ["function nonces(address owner) view returns (uint256)"], provider);
-    const [nonce, block] = await Promise.all([forwarder.getFunction("nonces")(req.linked) as Promise<bigint>, provider.getBlock("latest")]);
+    const key = nonceKey(cfg.chainId, cfg.contracts.Forwarder.address, req.linked);
+    const readNonce = () => forwarder.getFunction("nonces")(req.linked) as Promise<bigint>;
+    let nonce = await readNonce();
+    const floor = nonceFloor.floor(key);
+    if (nonce < floor) {
+      // the wallet's provider has not seen our previous sponsored transaction yet: wait for it, never sign a used nonce
+      onStatus?.(`지갑이 이전 거래가 담긴 최신 블록을 반영하는 중입니다… ("${req.label}" 서명 전)`);
+      const caught = await waitForNonce(readNonce, floor, { timeoutMs: 20_000, intervalMs: 1_000 });
+      if (caught === null) throw new Error(`지갑(MetaMask)이 아직 최신 블록을 반영하지 않아 서명을 요청하지 않았습니다. 잠시 후 다시 시도하세요.`);
+      nonce = caught;
+    }
+    const block = await provider.getBlock("latest");
     message = { from: await signer.getAddress(), to: req.to, value: 0n, gas: BigInt(cap.gasCap), nonce, deadline: signatureDeadline(block!.timestamp, Date.now(), cfg.signatureTtlSeconds), data: req.data };
     onStatus?.(`MetaMask에서 "${req.label}" 요청에 서명하세요. 가스비는 SlotIn이 냅니다(ETH 불필요).`);
     signature = await signer.signTypedData(cfg.forwarderDomain, FORWARD_REQUEST_TYPES, message);
@@ -116,6 +136,7 @@ export async function relayTx(req: RelayTx, onStatus?: (text: string) => void): 
   }
   limitsStore.notify();
   if (relay.status === "SUCCEEDED") {
+    nonceFloor.record(nonceKey(cfg.chainId, cfg.contracts.Forwarder.address, req.linked), relay.forwarderNonce ?? message.nonce);
     // let the wallet's provider catch up with the receipt's block before the screen reads the new state
     let synced = true;
     if (relay.blockNumber !== null) {
@@ -123,6 +144,7 @@ export async function relayTx(req: RelayTx, onStatus?: (text: string) => void): 
       synced = await waitForBlock(async () => browserProvider().getBlockNumber(), relay.blockNumber, { timeoutMs: 20_000, intervalMs: 1_000 });
       if (!synced) onStatus?.(`"${req.label}" 완료(tx ${relay.txHash}). 지갑의 블록 반영이 늦어 화면이 아직 이전 상태일 수 있습니다. 잠시 후 새로고침하세요(다시 보내지 마세요).`);
     }
+    window.dispatchEvent(new Event(CHAIN_UPDATED_EVENT));
     return { hash: relay.txHash!, relay, synced };
   }
   if (relay.status === "SUBMITTED" || relay.status === "UNKNOWN") {

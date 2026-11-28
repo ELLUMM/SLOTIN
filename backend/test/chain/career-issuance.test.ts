@@ -76,7 +76,10 @@ describe("career credential issuance with the real CareerSBT (isolated test node
   async function reviewAndPrepare(months: string[]) {
     const id = (await sendForm(api, "/career-applications", worker, {}, [doc()])).body.application.id;
     await req("PUT", `/admin/career-applications/${id}/items`, { subjectName: "홍길동", items: [{ workplaceName: "가상 편의점", businessNumber: BN.b, workCategoryCode: 3, verifiedMonths: months }] }, admin);
-    await req("POST", `/admin/career-applications/${id}/approve`, {}, admin);
+    // the approval prepares the issuance when the worker's key is registered; otherwise prepare separately
+    const approved = await req("POST", `/admin/career-applications/${id}/approve`, {}, admin);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    if (approved.body.issuance) return approved.body.issuance;
     const p = await req("POST", "/admin/credentials/issuances", { applicationId: id }, admin);
     assert.equal(p.status, 201, JSON.stringify(p.body));
     return p.body.issuance;

@@ -51,14 +51,26 @@ describe("career credential: applications, issuance and reconciliation (fake Car
 
   const req = (method: string, p: string, body: unknown, user: TestUser) => api.request(method, p, body, user.headers);
   const apply = (user = worker) => sendForm(api, "/career-applications", user, {}, [doc()]);
+  /** issuances prepared by the approval itself (worker key already registered), handed out once by prepare() */
+  const autoPrepared = new Map<number, Json>();
   const reviewed = async (user = worker, items: unknown = ITEMS) => {
     const id = (await apply(user)).body.application.id as number;
     assert.equal((await req("PUT", `/admin/career-applications/${id}/items`, items, admin)).status, 200);
-    assert.equal((await req("POST", `/admin/career-applications/${id}/approve`, {}, admin)).status, 200);
+    const a = await req("POST", `/admin/career-applications/${id}/approve`, {}, admin);
+    assert.equal(a.status, 200);
+    if (a.body.issuance) autoPrepared.set(id, a.body.issuance);
     return id;
   };
   const registerKey = async (user = worker, side = w) => req("PUT", "/encryption-key", await keyRegistration(side, user.id, chain), user);
-  const prepare = (applicationId: number) => req("POST", "/admin/credentials/issuances", { applicationId }, admin);
+  /** the issuance of an approved application: the one the approval prepared, else POST /admin/credentials/issuances */
+  const prepare = async (applicationId: number) => {
+    const auto = autoPrepared.get(applicationId);
+    if (auto !== undefined) {
+      autoPrepared.delete(applicationId);
+      return { status: 201, body: { issuance: auto } } as Awaited<ReturnType<typeof req>>;
+    }
+    return req("POST", "/admin/credentials/issuances", { applicationId }, admin);
+  };
   const mine = async (user = worker) => (await req("GET", "/credentials/issuances", undefined, user)).body.issuances.at(-1);
   const consent = async (user = worker, side = w) => {
     const i = await mine(user);
@@ -88,6 +100,232 @@ describe("career credential: applications, issuance and reconciliation (fake Car
     assert.equal(s.body.issuance.state, "CONFIRMED", JSON.stringify(s.body));
     return p.body.issuance.id as number;
   }
+
+  describe("approval prepares the issuance (2026-11-29)", () => {
+    const approveWith = async (user = worker, by = admin) => {
+      const id = (await apply(user)).body.application.id as number;
+      assert.equal((await req("PUT", `/admin/career-applications/${id}/items`, ITEMS, admin)).status, 200);
+      return { id, r: await req("POST", `/admin/career-applications/${id}/approve`, {}, by) };
+    };
+
+    it("key registered: one approval -> APPROVED + PREPARED issuance the worker can consent to; a second preparation is refused", async () => {
+      assert.equal((await registerKey()).status, 200);
+      const { id, r } = await approveWith();
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.application.status, "APPROVED");
+      assert.deepEqual(r.body.preparation, { prepared: true });
+      assert.equal(r.body.issuance.state, "PREPARED");
+      assert.equal(r.body.issuance.applicationId, id);
+      assert.equal(await db.credentialIssuance.count(), 1);
+      // same issuance the manual preparation would have built: the worker sees it and can consent
+      const view = await mine();
+      assert.equal(view.id, r.body.issuance.id);
+      assert.equal(view.state, "PREPARED");
+      assert.equal((await consent()).r.status, 200);
+      // the separate preparation keeps its checks (no duplicate issuance, no extra uploads)
+      const before = career.ipfs.objects.size;
+      assert.equal((await req("POST", "/admin/credentials/issuances", { applicationId: id }, admin)).body.error.code, "ISSUANCE_IN_PROGRESS");
+      assert.equal(career.ipfs.objects.size, before);
+      assert.equal(await db.credentialIssuance.count(), 1);
+    });
+
+    it("no encryption key: approval kept, ENCRYPTION_KEY_REQUIRED reported, nothing uploaded; retry after registration works", async () => {
+      const before = career.ipfs.objects.size;
+      const { id, r } = await approveWith();
+      assert.equal(r.status, 200);
+      assert.equal(r.body.application.status, "APPROVED");
+      assert.equal(r.body.issuance, null);
+      assert.equal(r.body.preparation.prepared, false);
+      assert.equal(r.body.preparation.code, "ENCRYPTION_KEY_REQUIRED");
+      assert.equal(await db.credentialIssuance.count(), 0);
+      assert.equal(career.ipfs.objects.size, before);
+      assert.equal((await db.careerApplication.findUniqueOrThrow({ where: { id } })).status, "APPROVED");
+      assert.equal((await registerKey()).status, 200);
+      const retry = await req("POST", "/admin/credentials/issuances", { applicationId: id }, admin);
+      assert.equal(retry.status, 201, JSON.stringify(retry.body));
+      assert.equal(retry.body.issuance.state, "PREPARED");
+    });
+
+    it("admin wallet is not the CareerSBT owner: approval kept, ADMIN_WALLET_MISMATCH reported, no issuance", async () => {
+      assert.equal((await registerKey()).status, 200);
+      const otherAdmin = await makeUser(db, "admin2@example.test", "ADMIN", { wallet: Wallet.createRandom().address });
+      const { r } = await approveWith(worker, otherAdmin);
+      assert.equal(r.status, 200);
+      assert.equal(r.body.application.status, "APPROVED");
+      assert.equal(r.body.preparation.code, "ADMIN_WALLET_MISMATCH");
+      assert.equal(await db.credentialIssuance.count(), 0);
+    });
+
+    it("IPFS failure: approval kept, generic PREPARATION_FAILED (no service details), no issuance; retry succeeds", async () => {
+      assert.equal((await registerKey()).status, 200);
+      const put = career.ipfs.put.bind(career.ipfs);
+      career.ipfs.put = async () => {
+        throw new Error("upstream https://ipfs.example.invalid refused (secret-looking detail)");
+      };
+      const { id, r } = await approveWith();
+      career.ipfs.put = put;
+      assert.equal(r.status, 200);
+      assert.equal(r.body.application.status, "APPROVED");
+      assert.deepEqual(r.body.preparation, { prepared: false, code: "PREPARATION_FAILED", message: "Preparing the issuance failed; try again" });
+      assert.doesNotMatch(JSON.stringify(r.body), /ipfs\.example|secret/);
+      assert.equal(await db.credentialIssuance.count(), 0);
+      const retry = await req("POST", "/admin/credentials/issuances", { applicationId: id }, admin);
+      assert.equal(retry.status, 201, JSON.stringify(retry.body));
+    });
+
+    it("simultaneous approvals of one application: one approval, at most one issuance, refused uploads unpinned", async () => {
+      assert.equal((await registerKey()).status, 200);
+      const id = (await apply()).body.application.id as number;
+      await req("PUT", `/admin/career-applications/${id}/items`, ITEMS, admin);
+      const before = career.ipfs.objects.size;
+      const rs = await Promise.all(Array.from({ length: 4 }, () => req("POST", `/admin/career-applications/${id}/approve`, {}, admin)));
+      assert.equal(rs.filter((r) => r.status === 200).length, 1, JSON.stringify(rs.map((r) => r.status)));
+      assert.ok(rs.filter((r) => r.status !== 200).every((r) => r.body.error.code === "INVALID_STATE"));
+      assert.equal(await db.credentialIssuance.count(), 1);
+      assert.equal(career.ipfs.objects.size, before + 2);
+    });
+
+    it("an approval left without an issuance (e.g. the server stopped after approving) is prepared by the retry endpoint", async () => {
+      const { id } = await approveWith(); // no key: approval only, like an interrupted preparation
+      assert.equal(await db.credentialIssuance.count(), 0);
+      assert.equal((await registerKey()).status, 200);
+      const [a, b] = await Promise.all([
+        req("POST", "/admin/credentials/issuances", { applicationId: id }, admin),
+        req("POST", "/admin/credentials/issuances", { applicationId: id }, admin),
+      ]);
+      assert.deepEqual([a.status, b.status].sort(), [201, 409]);
+      assert.equal(await db.credentialIssuance.count(), 1);
+    });
+  });
+
+  describe("unused uploads of a failed preparation are unpinned (2026-11-29)", () => {
+    /** the 1st upload (PDF) succeeds, the 2nd (JSON) throws; returns the CIDs that were stored and a restore */
+    function failJsonUpload(unpinFails = false) {
+      const put = career.ipfs.put.bind(career.ipfs);
+      const unpin = career.ipfs.unpin.bind(career.ipfs);
+      const stored: string[] = [];
+      let n = 0;
+      career.ipfs.put = async (bytes: Uint8Array) => {
+        if (++n === 2) throw new Error("JSON upload refused by the IPFS service");
+        const cid = await put(bytes);
+        stored.push(cid);
+        return cid;
+      };
+      if (unpinFails)
+        career.ipfs.unpin = async () => {
+          throw new Error("unpin refused: HTTP 503");
+        };
+      return {
+        stored,
+        restore: () => {
+          career.ipfs.put = put;
+          career.ipfs.unpin = unpin;
+        },
+      };
+    }
+    const approvedWithoutIssuance = async () => {
+      const id = await reviewed(); // no key yet: approval only
+      assert.equal((await registerKey()).status, 200);
+      return id;
+    };
+
+    it("reproduction: PDF uploaded, JSON upload fails -> no issuance, the PDF object is unpinned, retry builds a complete issuance", async () => {
+      const id = await approvedWithoutIssuance();
+      const before = career.ipfs.objects.size;
+      const f = failJsonUpload();
+      const r = await prepare(id);
+      f.restore();
+      assert.equal(r.status, 500); // unexpected error: generic response
+      assert.doesNotMatch(JSON.stringify(r.body), /IPFS service/);
+      assert.equal(f.stored.length, 1); // the PDF was uploaded
+      assert.equal(await career.ipfs.get(f.stored[0]), null);
+      assert.ok(career.ipfs.unpinned.has(f.stored[0]));
+      assert.equal(career.ipfs.objects.size, before);
+      assert.equal(await db.credentialIssuance.count(), 0);
+      assert.equal((await db.careerApplication.findUniqueOrThrow({ where: { id } })).status, "APPROVED");
+      // retry: new objects, both referenced by the issuance and readable
+      const retry = await prepare(id);
+      assert.equal(retry.status, 201, JSON.stringify(retry.body));
+      assert.ok(await career.ipfs.get(retry.body.issuance.pdfCid));
+      assert.ok(await career.ipfs.get(retry.body.issuance.jsonCid));
+      assert.notEqual(retry.body.issuance.pdfCid, f.stored[0]);
+      assert.equal(career.ipfs.objects.size, before + 2);
+      assert.equal((await consent()).r.status, 200);
+    });
+
+    it("the same failure during approval: approval kept, PREPARATION_FAILED, the PDF object unpinned", async () => {
+      assert.equal((await registerKey()).status, 200);
+      const before = career.ipfs.objects.size;
+      const f = failJsonUpload();
+      const id = (await apply()).body.application.id as number;
+      await req("PUT", `/admin/career-applications/${id}/items`, ITEMS, admin);
+      const r = await req("POST", `/admin/career-applications/${id}/approve`, {}, admin);
+      f.restore();
+      assert.equal(r.body.application.status, "APPROVED");
+      assert.equal(r.body.preparation.code, "PREPARATION_FAILED");
+      assert.equal(career.ipfs.objects.size, before);
+      assert.ok(career.ipfs.unpinned.has(f.stored[0]));
+      assert.equal(await db.credentialIssuance.count(), 0);
+    });
+
+    it("unpin itself fails: the original error is reported, the CID is logged (no plaintext), the retry still works", async () => {
+      const logs: { m: string; d: Json }[] = [];
+      await api.close();
+      api = await startTestApi(db, { career, log: (m, d) => logs.push({ m, d }) });
+      const id = await approvedWithoutIssuance();
+      const f = failJsonUpload(true);
+      const r = await prepare(id);
+      f.restore();
+      assert.equal(r.status, 500);
+      const entry = logs.find((l) => l.m.startsWith("unpinning an unused preparation upload failed"));
+      assert.ok(entry, JSON.stringify(logs.map((l) => l.m)));
+      assert.equal(entry.d.cid, f.stored[0]);
+      assert.equal(entry.d.applicationId, id);
+      assert.doesNotMatch(JSON.stringify(entry.d), /홍길동|%PDF/);
+      assert.equal(await db.credentialIssuance.count(), 0);
+      const retry = await prepare(id);
+      assert.equal(retry.status, 201, JSON.stringify(retry.body));
+    });
+
+    it("an object referenced by another issuance is never unpinned by a failed attempt", async () => {
+      // worker A holds a valid PREPARED issuance
+      assert.equal((await registerKey()).status, 200);
+      const aApp = await reviewed();
+      const a = (await prepare(aApp)).body.issuance;
+      // worker B's attempt: its first upload yields A's PDF CID (content addressing), the JSON upload fails
+      const w2 = await workerSide();
+      const worker2 = await makeUser(db, "worker2@example.test", "WORKER", { wallet: w2.wallet.address });
+      const bApp = await reviewed(worker2); // approved before the key: no preparation yet
+      assert.equal((await registerKey(worker2, w2)).status, 200);
+      const put = career.ipfs.put.bind(career.ipfs);
+      let n = 0;
+      career.ipfs.put = async (bytes: Uint8Array) => {
+        n++;
+        if (n === 1) return a.pdfCid;
+        if (n === 2) throw new Error("JSON upload refused");
+        return put(bytes);
+      };
+      const r = await prepare(bApp);
+      career.ipfs.put = put;
+      assert.equal(r.status, 500);
+      assert.ok(await career.ipfs.get(a.pdfCid)); // kept: referenced by A's issuance
+      assert.ok(await career.ipfs.get(a.jsonCid));
+      assert.ok(!career.ipfs.unpinned.has(a.pdfCid));
+    });
+
+    it("simultaneous preparations: the winner's objects stay, only the losers' uploads are unpinned", async () => {
+      const id = await approvedWithoutIssuance();
+      const before = career.ipfs.objects.size;
+      const ps = await Promise.all(Array.from({ length: 4 }, () => req("POST", "/admin/credentials/issuances", { applicationId: id }, admin)));
+      const won = ps.filter((p) => p.status === 201);
+      assert.equal(won.length, 1, JSON.stringify(ps.map((p) => p.status)));
+      const i = won[0].body.issuance;
+      assert.ok(await career.ipfs.get(i.pdfCid));
+      assert.ok(await career.ipfs.get(i.jsonCid));
+      assert.equal(career.ipfs.objects.size, before + 2);
+      assert.equal((await consent()).r.status, 200);
+    });
+  });
 
   it("happy path: review -> key -> prepare (encrypted IPFS objects) -> consent with proofs -> tx -> CONFIRMED and purge", async () => {
     const appId = await reviewed();
