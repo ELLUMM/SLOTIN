@@ -1,6 +1,6 @@
 /**
  * Career credential issuance against the real CareerSBT on the isolated test node (npm run test:chain,
- * port 8546; never the development node). The admin's issue / update / revoke transactions are sent by an
+ * port 8547; never the development node). The admin's issue / update / revoke transactions are sent by an
  * unlocked test-node account standing in for the admin's MetaMask; the backend only reads the chain.
  */
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ import { emptyTestDb, startTestApi, type TestApi } from "../helpers.ts";
 import { BN, doc, makeUser, sendForm, type TestUser } from "../review-helpers.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546") throw new Error("run with `npm run test:chain` (isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547") throw new Error("run with `npm run test:chain` (isolated node on port 8547)");
 const ARTIFACT = path.resolve(BACKEND_ROOT, "..", "contracts", "artifacts", "contracts", "CareerSBT.sol", "CareerSBT.json");
 
 describe("career credential issuance with the real CareerSBT (isolated test node)", () => {
@@ -37,6 +37,7 @@ describe("career credential issuance with the real CareerSBT (isolated test node
   let w: WorkerSide;
   let runtimeCodeHash: string;
   let closed = false;
+  let chainOpts: Parameters<typeof ethersCareerChain>[0];
 
   before(async () => {
     provider = new JsonRpcProvider(RPC, undefined, { staticNetwork: true });
@@ -49,7 +50,9 @@ describe("career credential issuance with the real CareerSBT (isolated test node
     const receipt = await deployed.deploymentTransaction()!.wait();
     sbt = new Contract(address, artifact.abi, signer);
     runtimeCodeHash = keccak256(await provider.getCode(address)); // what the deployment record holds
-    const chain = ethersCareerChain({ provider, address, abi: artifact.abi, chainId: 31337, policyHash, deployBlock: receipt!.blockNumber });
+    // every flow below reads CareerSBT events in ranges of 2 blocks (LOG_CHUNK_BLOCKS), as on a public RPC
+    chainOpts = { provider, address, abi: artifact.abi, chainId: 31337, policyHash, deployBlock: receipt!.blockNumber, logChunkBlocks: 2 };
+    const chain = ethersCareerChain(chainOpts);
     career = {
       record: { address, abi: artifact.abi, chainId: 31337, deployBlock: receipt!.blockNumber, consentPolicyHash: policyHash, eip712Domain: { name: "SlotIn CareerSBT", version: "1" } } as unknown as CareerDeploymentRecord,
       chain,
@@ -225,5 +228,20 @@ describe("career credential issuance with the real CareerSBT (isolated test node
     assert.ok(revoked.pdf !== null);
     assert.equal(revoked.checks.find((c) => c.name === "유효 상태")!.ok, false);
     await new Promise<void>((r) => gw.close(() => r()));
+  });
+
+  it("chunked CareerSBT event reads (LOG_CHUNK_BLOCKS) return exactly what one unbounded read returns: no gap, no duplicate", async () => {
+    const one = ethersCareerChain({ ...chainOpts, logChunkBlocks: 0 });
+    const regs = await one.registrations(w.wallet.address);
+    const revs = await one.revocations(1n);
+    assert.ok(regs.length >= 3 && revs.length >= 2, `${regs.length} registrations, ${revs.length} revocations`);
+    // each event once, in chain order
+    assert.equal(new Set(regs.map((r) => `${r.txHash}:${r.version}`)).size, regs.length);
+    for (const size of [1, 2, 3, 1000]) {
+      const chunked = ethersCareerChain({ ...chainOpts, logChunkBlocks: size });
+      assert.deepEqual(await chunked.registrations(w.wallet.address), regs, `registrations, size ${size}`);
+      assert.deepEqual(await chunked.revocations(1n), revs, `revocations, size ${size}`);
+    }
+    assert.deepEqual(await one.registrations("0x000000000000000000000000000000000000bEEF"), []);
   });
 });

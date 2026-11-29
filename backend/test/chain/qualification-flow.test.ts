@@ -1,5 +1,5 @@
 /**
- * Hiring conditions on the isolated test node (npm run test:chain, port 8546; IMPLEMENTATION_PLAN C1–C3) with real
+ * Hiring conditions on the isolated test node (npm run test:chain, port 8547; IMPLEMENTATION_PLAN C1–C3) with real
  * CareerSBTs and real JobEscrow trades:
  *   w1: SBT 4 months in category 3; SlotIn: 2 NORMAL + 1 DISPUTE_PAID paid before workEnd in category 3 (= 3 settled
  *       trades), 1 NORMAL in category 1, 1 NORMAL whose DB terms were tampered (not counted)
@@ -29,7 +29,7 @@ import { emptyTestDb, startTestApi, type TestApi } from "../helpers.ts";
 import { makeUser, type TestUser } from "../review-helpers.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546") throw new Error("run with `npm run test:chain` (isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547") throw new Error("run with `npm run test:chain` (isolated node on port 8547)");
 const ARTIFACTS = path.resolve(BACKEND_ROOT, "..", "contracts", "artifacts");
 const artifact = async (rel: string) => JSON.parse(await fs.readFile(path.join(ARTIFACTS, rel), "utf8")) as { abi: never[]; bytecode: string };
 const WAGE = parseEther("10");

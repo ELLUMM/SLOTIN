@@ -11,7 +11,7 @@
  * real service functions during integration testing and demo preparation.
  *
  * Wallets are linked WITHOUT the SIWE signature step. This exists only here: the target must be the local
- * chain (31337) with backend/data/local.db, or the isolated test node (port 8546) with a temporary database
+ * chain (31337) with backend/data/local.db, or the isolated test node (port 8547) with a temporary database
  * (assertSeedTarget). No API route, signup path or Sepolia code path can do it.
  * The common password comes from SEED_PASSWORD (15+ characters); it is never printed, logged or stored in
  * plain text.
@@ -85,14 +85,14 @@ export class SeedError extends Error {
   }
 }
 
-/** Isolated test targets: a temporary directory named slotin-reset-test-* and the test node on 127.0.0.1:8546. */
+/** Isolated test targets: a temporary directory named slotin-reset-test-* and the test node on 127.0.0.1:8547. */
 export function isIsolatedTestRoot(dir: string) {
   const resolved = path.resolve(dir);
   return path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith("slotin-reset-test-");
 }
 
 export const DEV_RPC_URLS = ["http://127.0.0.1:8545", "http://localhost:8545"];
-export const TEST_RPC_URL = "http://127.0.0.1:8546";
+export const TEST_RPC_URL = "http://127.0.0.1:8547";
 export const DEV_DATABASE_FILE = path.join(BACKEND_ROOT, "data", "local.db");
 
 const sqliteFile = (url: string) => resolveSqliteUrl(url).slice("file:".length);
@@ -100,7 +100,7 @@ const sqliteFile = (url: string) => resolveSqliteUrl(url).slice("file:".length);
 /**
  * The only places where seeding (and the signature-free wallet link) is allowed:
  *   development: RPC 127.0.0.1:8545 / localhost:8545 and backend/data/local.db
- *   isolated test: RPC 127.0.0.1:8546 and a database inside a slotin-reset-test-* temporary directory
+ *   isolated test: RPC 127.0.0.1:8547 and a database inside a slotin-reset-test-* temporary directory
  * The chain id must be 31337 in both cases (checked by the caller against the node).
  */
 export function assertSeedTarget(p: { rpcUrl: string; databaseUrl: string }) {

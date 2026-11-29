@@ -41,6 +41,8 @@ SLOTIN_HANDOFF.md
 
 # Local deployment record (changes on every local node restart)
 contracts/deployments/localhost.json
+# Sepolia JobEscrow deployment record (kept on the deploying machine and the server, like *.career.json)
+contracts/deployments/sepolia.json
 # CareerSBT deployment records (separate from the JobEscrow record)
 contracts/deployments/*.career.json
 contracts/deployments/*.tmp-*

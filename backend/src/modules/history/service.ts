@@ -13,10 +13,10 @@
 import { formatUnits, getAddress, Interface, keccak256, ZeroAddress } from "ethers";
 import { cancellationRounds, employerExtra, jobFacts, type JobFacts, offerRounds, partyStats, type PostingCheck, settlementRounds, workerCareer } from "../../../../shared/history/aggregate.js";
 import { byChainOrder, type EscrowEvent, JOB_EVENT_NAMES, sameAddress } from "../../../../shared/history/events.js";
-import { type ActionEvidence, directEvidence, type ExecutedEvent, type ForwarderCall, forwardedEvidence, matchForwardedRequests, otherEvidence, type SignedForwardRequest } from "../../../../shared/history/forwarder.js";
+import { type ActionEvidence, directEvidence, type ExecutedEvent, type ForwarderCall, forwardedEvidence, type MatchResult, matchForwardedRequests, otherEvidence, type SignedForwardRequest } from "../../../../shared/history/forwarder.js";
 import { parseCanonicalTerms } from "../../../../shared/terms/terms.js";
 import { termsIntegrityProblems } from "../../../../shared/terms/integrity.js";
-import type { ChainSnapshot, HistoryChain, JobAt, RawLog } from "../../chain/history.js";
+import { type ChainSnapshot, type HistoryChain, isHistoricalStateUnavailable, type JobAt, type RawLog } from "../../chain/history.js";
 import { recoverSigner } from "../../chain/relay.js";
 import type { ChainNetwork } from "../../config/env.js";
 import type { Db } from "../../db/client.js";
@@ -87,8 +87,28 @@ function executedEvents(logs: readonly RawLog[], forwarder: string): ExecutedEve
   return out;
 }
 
-/** Evidence (route, requester vs. submitter) of every escrow event, keyed by `${txHash}:${logIndex}`. */
-async function evidenceOf(r: Reader, events: readonly EscrowEvent[]): Promise<Map<string, ActionEvidence>> {
+/**
+ * Whether `target` trusted SlotIn's forwarder when the transaction executed.
+ * - JobEscrow and MockToken: the trusted forwarder is an immutable constructor value (OpenZeppelin 5.6
+ *   ERC2771Context `_trustedForwarder`; neither contract overrides isTrustedForwarder) in code without
+ *   selfdestruct or upgrade, whose runtime code hash is checked against the deployment record at every start.
+ *   The answer at the request's fixed block is therefore the answer at execution, and it is still read from the
+ *   chain (not assumed). Reading at the fixed block works on nodes that keep only recent state (public RPCs).
+ * - Any other target (e.g. in someone else's executeBatch) could change: read at the execution block; null when
+ *   the node no longer serves that block's state, and the requester is then not confirmed (never assumed).
+ */
+async function trustAtExecution(r: Reader, target: string, executedAt: number, fixedBlock: number): Promise<boolean | null> {
+  if (sameAddress(target, r.chain.escrow) || sameAddress(target, r.chain.token)) return r.trusted(target, fixedBlock);
+  try {
+    return await r.trusted(target, executedAt);
+  } catch (e) {
+    if (isHistoricalStateUnavailable(e)) return null;
+    throw e;
+  }
+}
+
+/** Evidence (route, requester vs. submitter) of every escrow event, keyed by `${txHash}:${logIndex}`; `fixedBlock` = the request's snapshot. */
+async function evidenceOf(r: Reader, events: readonly EscrowEvent[], fixedBlock: number): Promise<Map<string, ActionEvidence>> {
   const { chain } = r;
   const out = new Map<string, ActionEvidence>();
   const byTx = new Map<string, EscrowEvent[]>();
@@ -105,15 +125,26 @@ async function evidenceOf(r: Reader, events: readonly EscrowEvent[]): Promise<Ma
       continue;
     }
     const receipt = await r.receipt(hash);
-    const domain = await r.domain(tx.blockNumber); // the domain and nonces as at execution
-    const trusted = new Map<string, boolean>();
-    for (const q of call.requests) trusted.set(q.to.toLowerCase(), await r.trusted(q.to, tx.blockNumber));
+    // SlotIn's forwarder domain is fixed at construction (OpenZeppelin EIP712: immutable name / version, the
+    // chain id and the forwarder's own address; no setter, no upgrade) and its code hash is checked at every
+    // start, so the domain at the request's fixed block is the domain at execution. It must name this chain and
+    // this forwarder. Nonces are not read from state: they come from the transaction's ExecutedForwardRequest events.
+    const domain = await r.domain(fixedBlock);
+    if (domain.chainId === undefined || domain.chainId === null || BigInt(domain.chainId) !== BigInt(chain.chainId) || !sameAddress(String(domain.verifyingContract), chain.forwarder)) {
+      throw new Error("the forwarder's EIP-712 domain does not match this deployment");
+    }
+    const trusted = new Map<string, boolean | null>();
+    for (const q of call.requests) trusted.set(q.to.toLowerCase(), await trustAtExecution(r, q.to, tx.blockNumber, fixedBlock));
+    const unknown = [...trusted].filter(([, v]) => v === null).map(([to]) => to);
     const ctx = {
       blockTimestamp: await r.blockTime(tx.blockNumber),
       isTrusted: (to: string) => trusted.get(to.toLowerCase()) === true,
       recover: (q: SignedForwardRequest, nonce: bigint) => recoverSigner(domain, q, nonce),
     };
-    const result = matchForwardedRequests(call, executedEvents(receipt.logs, chain.forwarder), ctx);
+    const result: MatchResult =
+      unknown.length > 0
+        ? { ok: false, reason: `실행 당시 대상 컨트랙트(${unknown.join(", ")})의 Forwarder 신뢰 여부를 노드에서 확인할 수 없음` }
+        : matchForwardedRequests(call, executedEvents(receipt.logs, chain.forwarder), ctx);
     const describe = (q: SignedForwardRequest) => describeCall(chain, q);
     for (const e of evs) out.set(`${hash}:${e.logIndex}`, forwardedEvidence(e.logIndex, e.actor, chain.escrow, tx.from, call, result, ctx, describe));
   }
@@ -184,7 +215,7 @@ export async function buildTimeline(deps: HistoryDeps, base: JobBase) {
   const { history: chain } = deps;
   const r = new Reader(chain);
   const { snapshot, posting, events, job } = base;
-  const evidence = await evidenceOf(r, events);
+  const evidence = await evidenceOf(r, events, snapshot.blockNumber);
   const timed: (EscrowEvent & { timestamp: string; evidence: ActionEvidence })[] = [];
   for (const e of events) {
     timed.push({ ...e, timestamp: (await r.blockTime(e.blockNumber)).toString(), evidence: evidence.get(`${e.txHash}:${e.logIndex}`)! });

@@ -4,7 +4,7 @@
  * block only. Logs are read from the JobEscrow deployment block in ranges of at most `logChunkBlocks` blocks
  * (0 = one request; Sepolia default 2000, LOG_CHUNK_BLOCKS). Nothing is stored or cached between requests.
  */
-import { Contract, getAddress, Interface, type JsonRpcProvider, toBeHex, type TypedDataDomain, zeroPadValue } from "ethers";
+import { Contract, getAddress, Interface, isError, type JsonRpcProvider, toBeHex, type TypedDataDomain, zeroPadValue } from "ethers";
 import { blockRanges } from "../../../shared/history/aggregate.js";
 import { type EscrowEvent, type EscrowEventName, JOB_EVENT_NAMES, JOB_STATUSES, COMPLETION_TYPES, SETTLEMENT_OUTCOMES, toEscrowEvent } from "../../../shared/history/events.js";
 
@@ -73,7 +73,10 @@ export interface HistoryChain {
   receipt(hash: string): Promise<{ status: number; blockNumber: number; logs: RawLog[] }>;
   /** the forwarder's EIP-712 domain (eip712Domain()) at a block */
   forwarderDomain(blockTag: number): Promise<TypedDataDomain>;
-  /** target.isTrustedForwarder(forwarder) at a block (false when the call fails, like the forwarder itself) */
+  /**
+   * target.isTrustedForwarder(forwarder) at a block. false when the target reverts or returns no valid answer
+   * (like the forwarder's own check); node errors (unreachable, historical state unavailable) are thrown.
+   */
   isTrustedForwarder(target: string, blockTag: number): Promise<boolean>;
 }
 
@@ -199,9 +202,20 @@ export function ethersHistoryChain(opts: {
         const out = await provider.call({ to: target, data: trustIface.encodeFunctionData("isTrustedForwarder", [opts.forwarder]), blockTag });
         const [ok] = trustIface.decodeFunctionResult("isTrustedForwarder", out);
         return ok === true;
-      } catch {
-        return false;
+      } catch (e) {
+        // the contract's answer: a revert or a non-boolean / empty return (e.g. not a contract) = not trusted,
+        // as in ERC2771Forwarder._isTrustedByTarget. A node failure is not an answer: thrown to the caller.
+        if (isError(e, "CALL_EXCEPTION") || isError(e, "BAD_DATA")) return false;
+        throw e;
       }
     },
   };
+}
+
+/** True for a node's refusal to serve state of an old block (non-archive / pruned node), e.g. a public RPC. */
+export function isHistoricalStateUnavailable(e: unknown): boolean {
+  const text = [(e as { message?: string })?.message, (e as { info?: { error?: { message?: string } } })?.info?.error?.message, (e as { error?: { message?: string } })?.error?.message]
+    .filter((x): x is string => typeof x === "string")
+    .join(" ");
+  return /archive|missing trie node|historical state|state (is )?not available|pruned/i.test(text);
 }

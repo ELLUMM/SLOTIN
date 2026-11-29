@@ -54,6 +54,7 @@ export async function startServer(env: Env, log: (line: string) => void = consol
         chainId: careerRecord.chainId,
         policyHash: careerRecord.consentPolicyHash,
         deployBlock: careerRecord.deployBlock,
+        logChunkBlocks: env.logChunkBlocks, // same range limit as the trade history
       }),
       ipfs,
       gateways:

@@ -1,5 +1,5 @@
 /**
- * Gas sponsoring end to end on the isolated test node (npm run test:chain, port 8546; DECISIONS.md §9-9,
+ * Gas sponsoring end to end on the isolated test node (npm run test:chain, port 8547; DECISIONS.md §9-9,
  * §16 F). Employer and worker are fresh wallets that never hold ETH: they only sign EIP-712 requests, the
  * backend's relayer (node account #19) submits them through the real ERC2771Forwarder and pays the gas.
  *   - full trade: faucet -> approve(wage) -> createJob -> activation -> apply -> hireWorker -> acceptHire ->
@@ -32,7 +32,7 @@ import { issueToken } from "../../src/auth/jwt.ts";
 import { bearer, TEST_JWT_SECRET } from "../helpers.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546") throw new Error("run with `npm run test:chain` (isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547") throw new Error("run with `npm run test:chain` (isolated node on port 8547)");
 const ARTIFACTS = path.resolve(BACKEND_ROOT, "..", "contracts", "artifacts");
 const artifact = async (rel: string) => JSON.parse(await fs.readFile(path.join(ARTIFACTS, rel), "utf8")) as { abi: never[]; bytecode: string };
 const WAGE = parseEther("100");

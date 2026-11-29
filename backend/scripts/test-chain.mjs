@@ -1,10 +1,10 @@
 // Chain-integration tests, isolated from development:
-//  - starts a NEW Hardhat node on port 8546 (never the development node on 8545), deploys fresh
+//  - starts a NEW Hardhat node on port 8547 (never the development node on 8545), deploys fresh
 //    contracts into it from the compiled artifacts inside the tests, and stops the node at the end
 //  - uses data/test.db only (same guard as `npm test`) and temporary evidence storage
 //  - no deployment record of the development chain is read or written; nothing is sent to Sepolia
 //  - tests that restart the node themselves (OWN_NODE, e.g. dev:reset needs a new chain at block 0) run
-//    after the shared node is stopped, with SLOTIN_TEST_OWNS_NODE=1; they start / stop their own 8546 node
+//    after the shared node is stopped, with SLOTIN_TEST_OWNS_NODE=1; they start / stop their own 8547 node
 // Usage: npm run test:chain [files]   (compiled contract artifacts required: `cd ../contracts && npm run build`)
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const contracts = path.resolve(root, "..", "contracts");
-const PORT = 8546;
+const PORT = 8547;
 const RPC = `http://127.0.0.1:${PORT}`;
 const TEST_DB = "file:./data/test.db";
 const OWN_NODE = new Set(["test/chain/dev-reset.test.ts"]);

@@ -1,6 +1,6 @@
 /**
  * Local development reset (DECISIONS.md §11, §16 dev reset / seed). Library behind `npm run dev:reset`; the
- * isolated tests call it with temporary paths and the test node on port 8546.
+ * isolated tests call it with temporary paths and the test node on port 8547.
  *
  * The script NEVER restarts or resets the chain (no hardhat_reset): the user restarts the Hardhat node, and
  * the script only checks that the node is a NEW local chain (block 0, nothing at the recorded addresses).
@@ -51,7 +51,7 @@ export interface ResetPaths {
 }
 
 export interface ResetInput {
-  /** dev = the development chain and files; isolated-test = port 8546 and a slotin-reset-test-* directory */
+  /** dev = the development chain and files; isolated-test = port 8547 and a slotin-reset-test-* directory */
   profile: "dev" | "isolated-test";
   /** the backend configuration (its PORT is checked for a running backend) */
   env: Env;
@@ -150,7 +150,7 @@ function targetChecks(input: ResetInput): Check[] {
   } else {
     const root = input.testRoot ?? "";
     const rootOk = root !== "" && isIsolatedTestRoot(root);
-    add("isolated test node 127.0.0.1:8546", rpc === TEST_RPC_URL, rpc === TEST_RPC_URL ? rpc : "not the isolated test node");
+    add("isolated test node 127.0.0.1:8547", rpc === TEST_RPC_URL, rpc === TEST_RPC_URL ? rpc : "not the isolated test node");
     add("isolated test root (temporary slotin-reset-test-*)", rootOk, rootOk ? "ok" : "not a temporary test directory");
     const all = Object.values(paths).every((p) => rootOk && inside(root, p));
     add("every path inside the test root", all, all ? "ok" : "a path is outside the test root");

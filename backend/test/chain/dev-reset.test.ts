@@ -1,9 +1,9 @@
 /**
- * dev:reset and the seeds against the isolated test node (npm run test:chain, port 8546) with every path in a
+ * dev:reset and the seeds against the isolated test node (npm run test:chain, port 8547) with every path in a
  * temporary slotin-reset-test-* directory. The development node (8545), backend/data/local.db and the real
  * deployment records are never touched.
  *
- * The user's node restart is a REAL restart of the isolated 8546 node, started and stopped by this test
+ * The user's node restart is a REAL restart of the isolated 8547 node, started and stopped by this test
  * (scripts/test-chain.mjs runs it after the shared node stopped, SLOTIN_TEST_OWNS_NODE=1). The reset library
  * never restarts or resets a node. Contracts are deployed from the compiled artifacts with records in the same
  * format as the G1 scripts write, so the backend start checks run unchanged.
@@ -25,7 +25,7 @@ import { CONFIRM_VALUE, type ResetInput, ResetError, runReset } from "../../scri
 import { runSeed, SeedError } from "../../scripts/lib/seed.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546" || process.env.SLOTIN_TEST_OWNS_NODE !== "1") throw new Error("run with `npm run test:chain` (this test owns the isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547" || process.env.SLOTIN_TEST_OWNS_NODE !== "1") throw new Error("run with `npm run test:chain` (this test owns the isolated node on port 8547)");
 
 const CONTRACTS = path.resolve(BACKEND_ROOT, "..", "contracts");
 let node: ChildProcess | null = null;
@@ -54,8 +54,8 @@ async function stopNode() {
 }
 /** a new isolated chain (block 0): what the user does with `npm run node` before dev:reset */
 async function startNode() {
-  if (await rpcAlive()) throw new Error("port 8546 is already in use");
-  node = spawn(path.join(CONTRACTS, "node_modules", ".bin", "hardhat"), ["node", "--port", "8546"], { cwd: CONTRACTS, stdio: "ignore", detached: true });
+  if (await rpcAlive()) throw new Error("port 8547 is already in use");
+  node = spawn(path.join(CONTRACTS, "node_modules", ".bin", "hardhat"), ["node", "--port", "8547"], { cwd: CONTRACTS, stdio: "ignore", detached: true });
   const deadline = Date.now() + 90_000;
   while (!(await rpcAlive())) {
     if (Date.now() > deadline || node.exitCode !== null) throw new Error("test node did not start");
@@ -251,7 +251,7 @@ describe("dev:reset and seeds (isolated node, temporary paths)", () => {
       ["network", { env: { ...env, network: "sepolia" } }, "CHAIN_NETWORK = localhost"],
       ["sepolia key", { source: { RELAYER_PRIVATE_KEY: "0x" + "11".repeat(32) } }, "no Sepolia settings"],
       ["sepolia rpc", { source: { RPC_URL: "https://sepolia.example" } }, "no Sepolia settings"],
-      ["wrong rpc", { env: { ...env, rpcUrl: "http://127.0.0.1:8545" } }, "isolated test node 127.0.0.1:8546"],
+      ["wrong rpc", { env: { ...env, rpcUrl: "http://127.0.0.1:8545" } }, "isolated test node 127.0.0.1:8547"],
       ["path outside", { paths: { ...base.paths, databaseFile: path.join(BACKEND_ROOT, "data", "local.db") } }, "every path inside the test root"],
       ["not a temp root", { testRoot: BACKEND_ROOT }, "isolated test root (temporary slotin-reset-test-*)"],
       ["dev profile on test paths", { profile: "dev" }, "RPC = local node 127.0.0.1:8545"],

@@ -1,6 +1,6 @@
 /**
  * Trade history, internal career, bidirectional statistics and certificates on the isolated test node
- * (npm run test:chain, port 8546; IMPLEMENTATION_PLAN B1–B5). Fresh contracts, real trades:
+ * (npm run test:chain, port 8547; IMPLEMENTATION_PLAN B1–B5). Fresh contracts, real trades:
  *   J1  NORMAL, every action relayed through Forwarder.execute (offer withdrawn, re-offered, accepted)
  *   J2  TIMEOUT (another employer), direct transactions
  *   J3  DISPUTE_PAID before workEnd; dispute + proposal inside an external executeBatch submitted by a third
@@ -30,7 +30,7 @@ import { emptyTestDb, startTestApi, type TestApi } from "../helpers.ts";
 import { makeUser, type TestUser } from "../review-helpers.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546") throw new Error("run with `npm run test:chain` (isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547") throw new Error("run with `npm run test:chain` (isolated node on port 8547)");
 const ARTIFACTS = path.resolve(BACKEND_ROOT, "..", "contracts", "artifacts");
 const artifact = async (rel: string) => JSON.parse(await fs.readFile(path.join(ARTIFACTS, rel), "utf8")) as { abi: never[]; bytecode: string };
 const WAGE = parseEther("10");
@@ -408,5 +408,65 @@ describe("trade history, career and certificates (isolated test node)", () => {
       assert.deepEqual(await chunked.escrowEvents({ names, jobIds: all }, tip), one, `size ${size}`);
     }
     assert.ok(one.length > 50);
+  });
+
+  describe("node without historical state (public RPC: recent blocks only)", () => {
+    /** a node that serves state only at its latest block, refusing older blocks like PublicNode */
+    const archiveError = () => Object.assign(new Error("could not coalesce error"), { info: { error: { code: -32602, message: "Archive requests require a personal token. Get one at: https://www.allnodes.com/publicnode" } } });
+    const recentOnly = (base: HistoryChain, overrides: Partial<HistoryChain> = {}): HistoryChain => {
+      const guard = async (blockTag: number) => {
+        if (blockTag < (await provider.getBlockNumber())) throw archiveError();
+      };
+      return {
+        ...base,
+        jobAt: async (id, b) => (await guard(b), base.jobAt(id, b)),
+        forwarderDomain: async (b) => (await guard(b), base.forwarderDomain(b)),
+        isTrustedForwarder: async (t, b) => (await guard(b), base.isTrustedForwarder(t, b)),
+        ...overrides,
+      };
+    };
+    const timeline = async (chain: HistoryChain, jobId: string) => {
+      const deps = { db, history: chain, network: "localhost" as const, recentLimit: 10 };
+      return buildTimeline(deps, (await loadJob(deps, jobId))!);
+    };
+
+    it("evidence of relayed and batched requests is identical to an archive node's: same requester, signature, nonce and success checks", async () => {
+      for (const id of [J.J1, J.J3]) {
+        const full = await timeline(history, id);
+        const recent = await timeline(recentOnly(history), id);
+        assert.deepEqual(recent.events.map((e) => e.evidence), full.events.map((e) => e.evidence), id);
+        assert.ok(full.events.some((e) => e.evidence.route === "FORWARDER" && e.evidence.verified));
+      }
+      // the integrity failures are still found: a request that does not match its execution record is not confirmed
+      const j3 = await timeline(recentOnly(history), J.J3);
+      assert.ok(j3.events.filter((e) => e.evidence.forwarderCall === "executeBatch").every((e) => e.evidence.verified && e.evidence.requester === e.actor));
+    });
+
+    it("a target whose trust could change is read at its execution block; if the node cannot serve it, the requester is NOT confirmed (no assumption)", async () => {
+      // treat MockToken as an unknown contract: its trust must be read at the old execution block, which this node refuses
+      const unknownToken = recentOnly(history, { token: "0x000000000000000000000000000000000000dEaD" });
+      const j3 = await timeline(unknownToken, J.J3);
+      const batched = j3.events.filter((e) => e.evidence.forwarderCall === "executeBatch");
+      assert.ok(batched.length >= 2);
+      for (const e of batched) {
+        assert.equal(e.evidence.verified, false);
+        assert.equal(e.evidence.requester, null);
+        assert.match(e.evidence.reason ?? "", /Forwarder 신뢰 여부를 노드에서 확인할 수 없음/);
+      }
+      // a single execute to JobEscrow is unaffected
+      const j1 = await timeline(unknownToken, J.J1);
+      assert.ok(j1.events.every((e) => e.evidence.verified));
+    });
+
+    it("other node errors are not swallowed: the read fails instead of producing evidence", async () => {
+      const down = recentOnly(history, {
+        isTrustedForwarder: async () => {
+          throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+        },
+      });
+      await assert.rejects(timeline(down, J.J1), /connection reset/);
+      const wrongDomain = recentOnly(history, { forwarderDomain: async (b) => ({ ...(await history.forwarderDomain(b)), chainId: 1n }) });
+      await assert.rejects(timeline(wrongDomain, J.J1), /EIP-712 domain does not match/);
+    });
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Stage 9 against a real chain (npm run test:chain): an isolated Hardhat node on port 8546 started by
+ * Stage 9 against a real chain (npm run test:chain): an isolated Hardhat node on port 8547 started by
  * scripts/test-chain.mjs, with contracts freshly deployed here from the compiled artifacts. The admin's
  * grantEmployer / revokeEmployer are sent by an unlocked test-node account (standing in for the admin's
  * MetaMask); the backend only reads admin() and isEmployer().
@@ -18,7 +18,7 @@ import { emptyTestDb, startTestApi, type TestApi } from "../helpers.ts";
 import { BN, doc, makeUser, sendForm, type TestUser, workplaceFields } from "../review-helpers.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546") throw new Error("run with `npm run test:chain` (isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547") throw new Error("run with `npm run test:chain` (isolated node on port 8547)");
 
 const ARTIFACTS = path.resolve(BACKEND_ROOT, "..", "contracts", "artifacts");
 const artifact = async (rel: string) => JSON.parse(await fs.readFile(path.join(ARTIFACTS, rel), "utf8")) as { abi: never; bytecode: string };

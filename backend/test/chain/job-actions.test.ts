@@ -1,6 +1,6 @@
 /**
  * The screens' action availability (shared/jobs/actions.ts) against the real JobEscrow on the isolated test node
- * (npm run test:chain, port 8546; time travel with evm_increaseTime is allowed ONLY here, never on the
+ * (npm run test:chain, port 8547; time travel with evm_increaseTime is allowed ONLY here, never on the
  * development chain). For every state of the trade flow and every party, each action the module offers must
  * succeed and each action it does not offer must revert (tried one by one on an evm_snapshot).
  */
@@ -13,7 +13,7 @@ import { availableActions, type JobAction, type JobReads, type JobStatusName, ty
 import { BACKEND_ROOT } from "../../src/config/env.ts";
 
 const RPC = process.env.SLOTIN_TEST_CHAIN_RPC;
-if (RPC === undefined || new URL(RPC).port !== "8546") throw new Error("run with `npm run test:chain` (isolated node on port 8546)");
+if (RPC === undefined || new URL(RPC).port !== "8547") throw new Error("run with `npm run test:chain` (isolated node on port 8547)");
 const ARTIFACTS = path.resolve(BACKEND_ROOT, "..", "contracts", "artifacts");
 const artifact = async (rel: string) => JSON.parse(await fs.readFile(path.join(ARTIFACTS, rel), "utf8")) as { abi: never[]; bytecode: string };
 const STATUS: JobStatusName[] = ["NONE", "FUNDED", "OFFERED", "HIRED", "DISPUTED", "PAID", "CANCELLED", "REFUNDED"];
