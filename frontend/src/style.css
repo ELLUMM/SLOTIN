@@ -193,6 +193,7 @@ button.metric:hover { border-color: #b7c8ff; }
 .notice.ok { background: var(--green-soft); color: var(--green); }
 .notice.warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; }
 .notice.error { background: var(--red-soft); color: var(--red); }
+.unlinked-card { margin-bottom: 16px; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(720px, calc(100% - 32px)); z-index: 50; box-shadow: 0 10px 40px #11192726; }
 
 /* detail rows */

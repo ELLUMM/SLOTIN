@@ -29,7 +29,11 @@ export function AdminDashboard() {
         api<{ applications: Counts["applications"] }>("GET", "/admin/career-applications?status=PENDING"),
         api<{ issuances: Counts["issuances"] }>("GET", "/admin/credentials/issuances?state=ALL"),
         api<{ revocations: Counts["revocations"] }>("GET", "/admin/credentials/revocations"),
-        api<Permissions>("GET", "/admin/employer-permissions").catch(() => null),
+        // the on-chain role comparison may fail alone (node): shown as unknown, never as "0 to handle"
+        api<Permissions>("GET", "/admin/employer-permissions").catch((e: Error) => {
+          setMsg(`사업주 권한 상태를 불러오지 못했습니다: ${e.message}`);
+          return null;
+        }),
       ]);
       setC({ workplaces: w.submissions, applications: a.applications, issuances: i.issuances, revocations: r.revocations, perm: p });
     })().catch((e: Error) => setMsg(`실패: ${e.message}`));

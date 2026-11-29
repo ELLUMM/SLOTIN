@@ -187,25 +187,39 @@ export function createApp(deps: AppDeps) {
   };
   app.use(credentialRoutes(credentialDeps));
   app.use(revocationRoutes(credentialDeps));
-  app.use(postingRoutes({ ...review, jobs: deps.jobs, career: deps.career.chain, ...(deps.history === undefined ? {} : { history: deps.history }), confirmations: deps.chainConfirmations ?? 1 }));
-  if (deps.relay !== undefined) {
-    const relayDeps = {
+  // the relay service is built first: deposit recovery re-checks unclear relay outcomes with it (never sends)
+  const relayDeps =
+    deps.relay === undefined
+      ? undefined
+      : {
+          ...review,
+          net: deps.relay.net,
+          limits: deps.relay.limits,
+          jobs: deps.jobs,
+          career: deps.career.chain,
+          ...(deps.history === undefined ? {} : { history: deps.history }),
+          signatureTtlSeconds: deps.signatureTtlSeconds,
+          confirmations: deps.chainConfirmations ?? 1,
+          contracts: {
+            JobEscrow: { address: deps.record.contracts.JobEscrow.address, abi: deps.record.contracts.JobEscrow.abi as unknown[] },
+            MockToken: { address: deps.record.contracts.MockToken.address, abi: deps.record.contracts.MockToken.abi as unknown[] },
+            CareerSBT: { address: deps.career.record.address, abi: deps.career.record.abi },
+          },
+        };
+  const relay = relayDeps === undefined ? undefined : relayService(relayDeps);
+  app.use(
+    postingRoutes({
       ...review,
-      net: deps.relay.net,
-      limits: deps.relay.limits,
       jobs: deps.jobs,
       career: deps.career.chain,
       ...(deps.history === undefined ? {} : { history: deps.history }),
-      signatureTtlSeconds: deps.signatureTtlSeconds,
-      contracts: {
-        JobEscrow: { address: deps.record.contracts.JobEscrow.address, abi: deps.record.contracts.JobEscrow.abi as unknown[] },
-        MockToken: { address: deps.record.contracts.MockToken.address, abi: deps.record.contracts.MockToken.abi as unknown[] },
-        CareerSBT: { address: deps.career.record.address, abi: deps.career.record.abi },
-      },
-    };
-    const service = relayService(relayDeps);
-    app.locals.relay = service;
-    app.use(relayRoutes(relayDeps, service));
+      ...(relay === undefined ? {} : { refreshRelay: relay.refresh }),
+      confirmations: deps.chainConfirmations ?? 1,
+    }),
+  );
+  if (relayDeps !== undefined && relay !== undefined) {
+    app.locals.relay = relay;
+    app.use(relayRoutes(relayDeps, relay));
   }
   if (deps.history !== undefined) app.use(historyRoutes({ ...review, history: deps.history, career: deps.career.chain, network: deps.network, recentLimit: DEFAULT_RECENT_LIMIT }));
   app.use(adminRoutes(review));

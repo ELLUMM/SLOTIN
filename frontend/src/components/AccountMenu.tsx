@@ -16,7 +16,7 @@ import { tokenIface } from "../lib/jobs.ts";
 import { faucetOffered } from "../lib/relay-state.ts";
 import { relayTx } from "../lib/relay.ts";
 import { browserProvider, connectLinkedWallet } from "../lib/wallet.ts";
-import { faucetBlockedReason, useRelayLimits } from "./RelayLimits.tsx";
+import { faucetBlockedReason, useRelayLimitsLoad } from "./RelayLimits.tsx";
 import { Modal, Toast } from "./ui.tsx";
 
 type DialogKind = "key" | "token";
@@ -275,7 +275,7 @@ function KeyDialog({ open, user, onClose }: { open: boolean; user: PublicUser; o
 /** Sponsored test-token faucet (once per rolling 24 h) with the current balance. */
 function TokenDialog({ open, user, onClose }: { open: boolean; user: PublicUser; onClose: (done?: string) => void }) {
   const wallet = user.walletAddress;
-  const limits = useRelayLimits();
+  const { limits, error: limitsError, retry: retryLimits } = useRelayLimitsLoad();
   const [balance, setBalance] = useState<string | null>(null);
   const [status, setStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -290,7 +290,7 @@ function TokenDialog({ open, user, onClose }: { open: boolean; user: PublicUser;
     setStatus(null);
     loadBalance().catch(() => setBalance(null));
   }, [open, wallet]); // eslint-disable-line react-hooks/exhaustive-deps
-  const blocked = faucetBlockedReason(limits);
+  const blocked = faucetBlockedReason(limits, limitsError);
   const request = async () => {
     setBusy(true);
     setStatus(null);
@@ -320,9 +320,14 @@ function TokenDialog({ open, user, onClose }: { open: boolean; user: PublicUser;
           </div>
           <p className="muted small gap-top">
             한 번에 1000 SLOT을 받습니다. 가스비는 SlotIn이 대납하며{" "}
-            {limits === null ? "횟수 제한을 불러오는 중입니다." : limits.usage.faucetLimit === null ? "횟수 제한이 없습니다." : `24시간에 ${limits.usage.faucetLimit}번만 가능합니다.`}
+            {limits === null ? (limitsError === null ? "횟수 제한을 불러오는 중입니다." : "횟수 제한을 불러오지 못했습니다.") : limits.usage.faucetLimit === null ? "횟수 제한이 없습니다." : `24시간에 ${limits.usage.faucetLimit}번만 가능합니다.`}
           </p>
-          {blocked && limits && <p className="muted small">{blocked}</p>}
+          {blocked && (limits || limitsError) && <p className="muted small">{blocked}</p>}
+          {limits === null && limitsError !== null && (
+            <button type="button" className="link plain small" onClick={retryLimits}>
+              한도 다시 불러오기
+            </button>
+          )}
           {status && (
             <p className={status.error ? "setting-status" : "muted small"} role="status">
               {status.text}

@@ -1,7 +1,8 @@
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
 import { AppHeader, homeOf, ROLE_LABEL } from "./components/AppHeader.tsx";
-import { api, getToken, type PublicUser, setToken } from "./lib/api.ts";
+import { api, getToken, type PublicUser, SESSION_EXPIRED_EVENT, setToken } from "./lib/api.ts";
+import { startChainClock } from "./lib/chain-clock.ts";
 import { limitsStore } from "./lib/relay.ts";
 import { AdminCareer } from "./pages/AdminCareer.tsx";
 import { AdminDashboard } from "./pages/AdminDashboard.tsx";
@@ -25,15 +26,17 @@ interface Session {
   user: PublicUser | null;
   setUser(u: PublicUser | null): void;
   logout(): void;
+  /** why the user was signed out (session expired), shown on the login screen once */
+  notice: string | null;
 }
-const SessionContext = createContext<Session>({ user: null, setUser: () => {}, logout: () => {} });
+const SessionContext = createContext<Session>({ user: null, setUser: () => {}, logout: () => {}, notice: null });
 export const useSession = () => useContext(SessionContext);
 
 /** Signed-in (and, when given, role-restricted) route. */
 function Need({ role, children }: { role?: PublicUser["role"]; children: ReactNode }) {
   const { user } = useSession();
   const location = useLocation();
-  if (user === null) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  if (user === null) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
   if (role && user.role !== role)
     return (
       <div className="card">
@@ -86,6 +89,21 @@ function Shell() {
 export function App() {
   const [user, setUser] = useState<PublicUser | null>(null);
   const [ready, setReady] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // a request with the JWT got 401: sign out and ask for a new login (the current page is kept as the return
+  // path). Transactions already sent keep going on the server and the chain; they are shown after the login.
+  useEffect(() => {
+    const onExpired = () => {
+      limitsStore.reset();
+      setUser((u) => {
+        if (u !== null) setNotice("로그인이 만료되었습니다. 다시 로그인하세요. 진행 중이던 거래는 서버와 블록체인에 그대로 남아 있으며 다시 로그인하면 이어서 확인합니다.");
+        return null;
+      });
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, []);
+  useEffect(() => startChainClock(), []);
   useEffect(() => {
     if (getToken() === null) return setReady(true);
     api<{ user: PublicUser }>("GET", "/auth/me")
@@ -101,10 +119,15 @@ export function App() {
     limitsStore.reset();
     setToken(null);
     setUser(null);
+    setNotice(null);
+  };
+  const signIn = (u: PublicUser | null) => {
+    if (u !== null) setNotice(null);
+    setUser(u);
   };
   if (!ready) return null;
   return (
-    <SessionContext.Provider value={{ user, setUser, logout }}>
+    <SessionContext.Provider value={{ user, setUser: signIn, logout, notice }}>
       <BrowserRouter>
         <Shell />
       </BrowserRouter>

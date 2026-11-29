@@ -1,5 +1,6 @@
 /** Display formatting shared by the screens (no business rules). */
 import { formatUnits } from "ethers";
+import { estimatedChainNow } from "./chain-clock.ts";
 
 /** "60" / "12.5" SLOT amount from wei (string or bigint) */
 export const slotAmount = (wei: string | bigint | null | undefined) => {
@@ -15,7 +16,8 @@ export const slotBalance = (wei: bigint) => {
 };
 
 export const shortAddr = (a: string | null | undefined) => (a ? `${a.slice(0, 6)}···${a.slice(-4)}` : "-");
-export const nowSec = () => Math.floor(Date.now() / 1000);
+/** "now" of countdowns and display states: the estimated chain time (lib/chain-clock.ts), never used for gating */
+export const nowSec = () => estimatedChainNow();
 
 const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 const pad = (n: number) => String(n).padStart(2, "0");

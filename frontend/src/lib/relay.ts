@@ -10,9 +10,15 @@
  * simulation) before sending; a refused request is never sent. An unclear outcome is polled, never re-sent.
  * After success the wallet's provider is given time to see the receipt's block before the screen refreshes;
  * a refresh delay is reported as such, never as a failure.
+ *
+ * Unclear outcomes are TxPendingError, not failures (DECISIONS.md §15.19): no answer to POST /relay (network,
+ * gateway timeout), a lost session or connection while polling, or a request still unfinished after the
+ * polling time. The request may still execute: the screen says so, nothing is re-sent automatically, and the
+ * request (GET /relay/requests) and the chain state are checked again after a reload or a new login.
  */
 import { Contract } from "ethers";
 import { api, ApiError, appConfig } from "./api.ts";
+import { timeBoundaryHint } from "./contract-errors.ts";
 import { TxError } from "./tx.ts";
 import { browserProvider, connectLinkedWallet } from "./wallet.ts";
 import { AccountScopedCache, NonceFloor, nonceKey, signatureDeadline, waitForBlock, waitForNonce } from "./relay-state.ts";
@@ -84,6 +90,27 @@ export interface RelayTx {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The outcome is not known yet (or the answer was lost): never treated as a failure and never re-sent. */
+export class TxPendingError extends TxError {
+  constructor(
+    message: string,
+    readonly relayId: number | null,
+    hash?: string,
+  ) {
+    super(message, hash);
+    this.name = "TxPendingError";
+  }
+}
+
+/** failureReason prefix of a request whose nonce was used without a known transaction (backend policy.ts) */
+const UNATTRIBUTED = "outcome unknown: the forwarder nonce was used";
+/**
+ * No definite answer: a network error, a proxy / gateway error page, or an internal server error (it may have
+ * happened after sending). The request may be in progress. Coded refusals (e.g. 503 CHAIN_UNAVAILABLE before
+ * sending) are definite: nothing was sent.
+ */
+const noAnswer = (e: unknown) => !(e instanceof ApiError) || (e.status >= 500 && (e.code === "HTTP_ERROR" || e.code === "INTERNAL_ERROR"));
+
 /** Signs and relays one call; resolves with the transaction hash once it succeeded. */
 export async function relayTx(req: RelayTx, onStatus?: (text: string) => void): Promise<{ hash: string; relay: RelayView; synced: boolean }> {
   const cfg = await appConfig();
@@ -126,13 +153,27 @@ export async function relayTx(req: RelayTx, onStatus?: (text: string) => void): 
     ).relay;
   } catch (e) {
     limitsStore.notify();
-    if (e instanceof ApiError) throw new TxError(`${req.label}: ${e.message}${e.code === "RELAY_SIMULATION_FAILED" ? ` (${e.detail})` : ""}`);
+    if (noAnswer(e)) {
+      throw new TxPendingError(`${req.label}: SlotIn의 응답을 받지 못했습니다(${(e as Error).message}). 요청이 접수되어 처리 중일 수 있으니 다시 보내지 마세요. 새로고침 후 상태를 확인하세요.`, null);
+    }
+    if (e instanceof ApiError && e.status === 401) throw new TxError(`${req.label}: 로그인이 만료되어 요청을 보내지 않았습니다. 다시 로그인한 뒤 진행하세요.`);
+    if (e instanceof ApiError) {
+      const hint = e.code === "RELAY_SIMULATION_FAILED" ? timeBoundaryHint(e.detail) : null;
+      throw new TxError(`${req.label}: ${e.message}${e.code === "RELAY_SIMULATION_FAILED" ? ` (${e.detail})` : ""}${hint ? ` ${hint}` : ""}`, undefined, e.code);
+    }
     throw new TxError(`${req.label}: ${(e as Error).message}`);
   }
   // an unclear outcome: poll the backend (it checks the receipt and the forwarder nonce; nothing is re-sent)
-  for (let i = 0; i < 30 && (relay.status === "SUBMITTED" || relay.status === "UNKNOWN" || relay.status === "RECEIVED"); i++) {
+  const unfinished = (r: RelayView) => (r.status === "SUBMITTED" || r.status === "UNKNOWN" || r.status === "RECEIVED") && !r.failureReason?.startsWith(UNATTRIBUTED);
+  for (let i = 0; i < 30 && unfinished(relay); i++) {
     await sleep(2000);
-    relay = (await api<{ relay: RelayView }>("GET", `/relay/requests/${relay.id}`)).relay;
+    try {
+      relay = (await api<{ relay: RelayView }>("GET", `/relay/requests/${relay.id}`)).relay;
+    } catch (e) {
+      limitsStore.notify();
+      const why = e instanceof ApiError && e.status === 401 ? "로그인이 만료되어" : "연결이 끊겨";
+      throw new TxPendingError(`${req.label}: ${why} 결과를 확인하지 못했습니다(요청 #${relay.id}). 서버에서 계속 처리될 수 있으니 다시 보내지 마세요. 다시 로그인하거나 새로고침한 뒤 확인하세요.`, relay.id, relay.txHash ?? undefined);
+    }
   }
   limitsStore.notify();
   if (relay.status === "SUCCEEDED") {
@@ -147,8 +188,12 @@ export async function relayTx(req: RelayTx, onStatus?: (text: string) => void): 
     window.dispatchEvent(new Event(CHAIN_UPDATED_EVENT));
     return { hash: relay.txHash!, relay, synced };
   }
-  if (relay.status === "SUBMITTED" || relay.status === "UNKNOWN") {
-    throw new TxError(`${req.label}: 결과를 아직 확인하지 못했습니다(요청 #${relay.id}). 잠시 후 상태를 새로고침하세요. 자동으로 다시 보내지 않습니다.`, relay.txHash ?? undefined);
+  if (relay.failureReason?.startsWith(UNATTRIBUTED)) {
+    throw new TxError(`${req.label}: 요청 #${relay.id}의 결과를 확인할 수 없습니다(서명 nonce는 사용됨). 다시 보내기 전에 거래 상태를 확인하세요.`, relay.txHash ?? undefined);
   }
-  throw new TxError(`${req.label}: 실패했습니다 (${relay.failureReason ?? relay.status})`, relay.txHash ?? undefined);
+  if (unfinished(relay)) {
+    throw new TxPendingError(`${req.label}: 결과를 아직 확인하지 못했습니다(요청 #${relay.id}, 확정 대기). 잠시 후 상태를 새로고침하세요. 자동으로 다시 보내지 않습니다.`, relay.id, relay.txHash ?? undefined);
+  }
+  const hint = timeBoundaryHint(relay.failureReason ?? "");
+  throw new TxError(`${req.label}: 실패했습니다 (${relay.failureReason ?? relay.status})${hint ? ` ${hint}` : ""}`, relay.txHash ?? undefined);
 }

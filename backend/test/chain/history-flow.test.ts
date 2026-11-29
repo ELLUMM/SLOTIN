@@ -159,7 +159,7 @@ describe("trade history, career and certificates (isolated test node)", () => {
       forwarderDomain: { name: "SlotInForwarder", version: "1" },
       contracts: { Forwarder: { address: await f.getAddress(), abi: fa.abi }, MockToken: { address: tokenAddr, abi: ma.abi }, JobEscrow: { address: escrowAddr, abi: ea.abi } },
     } as unknown as DeploymentRecord;
-    api = await startTestApi(db, { record, history, jobs: ethersJobChain({ provider, escrow: escrowAddr, abi: ea.abi, chainId: 31337 }) });
+    api = await startTestApi(db, { record, history, jobs: ethersJobChain({ provider, escrow: escrowAddr, abi: ea.abi, chainId: 31337, token: tokenAddr }) });
 
     // ---------------------------------------------------------------- phase A: before work start
     T0 = await now();

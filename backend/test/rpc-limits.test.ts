@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { Interface, makeError } from "ethers";
 import { ethersCareerChain } from "../src/chain/career.ts";
 import { ethersHistoryChain, isHistoricalStateUnavailable } from "../src/chain/history.ts";
+import * as jobsModule from "../src/chain/jobs.ts";
 
 const ADDR = "0x00000000000000000000000000000000000000aa";
 const TRUST = new Interface(["function isTrustedForwarder(address) view returns (bool)"]);
@@ -77,5 +78,73 @@ describe("CareerSBT event lookups in LOG_CHUNK_BLOCKS ranges", () => {
     assert.deepEqual(one.ranges, [[10, 500]]);
     const capped = fakeProvider(200_000, 50_000);
     await assert.rejects(ethersCareerChain({ provider: capped.p as never, address: ADDR, abi: sbtAbi, chainId: 1, policyHash: "0x", deployBlock: 0, logChunkBlocks: 0 }).registrations(ADDR), /exceed maximum block range/);
+  });
+});
+
+describe("employer JobCreated lookups for deposit recovery (ranges, incremental, failures)", () => {
+  const escrowAbi = ["event JobCreated(uint256 indexed jobId, address indexed employer, uint16 indexed workCategoryCode, uint256 wage, uint64 workStart, uint64 workEnd, bytes32 termsHash)"];
+  const iface = new Interface(escrowAbi);
+  const ESCROW = "0x00000000000000000000000000000000000000bb";
+  const EMPLOYER = "0x00000000000000000000000000000000000000cc";
+  function setup(maxRange: number) {
+    const ranges: [number, number][] = [];
+    const logs: { blockNumber: number; jobId: bigint }[] = [];
+    let fail = false;
+    const provider = {
+      async getLogs(f: { fromBlock: number; toBlock: number }) {
+        const [a, b] = [Number(f.fromBlock), Number(f.toBlock)];
+        if (fail) throw new Error("connection reset");
+        if (b - a + 1 > maxRange) throw new Error(`exceed maximum block range: ${maxRange}`);
+        ranges.push([a, b]);
+        return logs
+          .filter((l) => l.blockNumber >= a && l.blockNumber <= b)
+          .map((l, i) => {
+            const e = iface.encodeEventLog("JobCreated", [l.jobId, EMPLOYER, 3, 5n, 10n, 20n, "0x" + "11".repeat(32)]);
+            return { address: ESCROW, topics: e.topics, data: e.data, index: i, blockNumber: l.blockNumber, transactionHash: "0x" + "ab".repeat(32) };
+          });
+      },
+    };
+    const { ethersJobChain, RESCAN_BLOCKS } = jobsModule;
+    const chain = ethersJobChain({ provider: provider as never, escrow: ESCROW, abi: escrowAbi, chainId: 1, token: ADDR, deployBlock: 100, logChunkBlocks: maxRange });
+    return { chain, ranges, logs, setFail: (v: boolean) => (fail = v), RESCAN_BLOCKS };
+  }
+
+  it("covers [deployBlock, head] in consecutive ranges, then reads only the recent blocks again; a failed read throws and changes nothing", async () => {
+    const t = setup(2000);
+    t.logs.push({ blockNumber: 150, jobId: 1n }, { blockNumber: 4_500, jobId: 2n });
+    const first = await t.chain.jobsCreatedBy(EMPLOYER, 5_099);
+    assert.deepEqual(first.map((e) => e.jobId), [1n, 2n]);
+    assert.deepEqual(t.ranges, [[100, 2099], [2100, 4099], [4100, 5099]]);
+    // later: only the last RESCAN_BLOCKS blocks before the cached head are read again (reorgs, lagging log node)
+    t.ranges.length = 0;
+    t.logs.push({ blockNumber: 6_000, jobId: 3n });
+    const second = await t.chain.jobsCreatedBy(EMPLOYER, 6_100);
+    assert.deepEqual(second.map((e) => e.jobId), [1n, 2n, 3n]);
+    assert.equal(t.ranges[0][0], 5_099 - t.RESCAN_BLOCKS + 1);
+    assert.equal(t.ranges.at(-1)![1], 6_100);
+    // no gap, no duplicate between consecutive ranges
+    for (let i = 1; i < t.ranges.length; i++) assert.equal(t.ranges[i][0], t.ranges[i - 1][1] + 1);
+    // a failing node: thrown (never "no jobs"), and the next read still finds everything
+    t.setFail(true);
+    await assert.rejects(t.chain.jobsCreatedBy(EMPLOYER, 6_200), /connection reset/);
+    t.setFail(false);
+    assert.deepEqual((await t.chain.jobsCreatedBy(EMPLOYER, 6_200)).map((e) => e.jobId), [1n, 2n, 3n]);
+  });
+
+  it("a log node far behind the head: the remembered ranges may miss a job, a fresh read (used for deposit decisions) never does", async () => {
+    const t = setup(2000);
+    t.logs.push({ blockNumber: 3_000, jobId: 7n });
+    // the first read is answered by a node that has indexed nothing after block 1000 (it returns no logs above it)
+    const all = t.logs.splice(0);
+    assert.deepEqual(await t.chain.jobsCreatedBy(EMPLOYER, 9_000), []);
+    t.logs.push(...all); // the node catches up
+    // remembered: only the last RESCAN_BLOCKS before 9000 are read again -> block 3000 is not seen
+    assert.deepEqual((await t.chain.jobsCreatedBy(EMPLOYER, 9_100)).map((e) => e.jobId), []);
+    // fresh: every range from the deployment block again
+    t.ranges.length = 0;
+    assert.deepEqual((await t.chain.jobsCreatedBy(EMPLOYER, 9_100, { fresh: true })).map((e) => e.jobId), [7n]);
+    assert.equal(t.ranges[0][0], 100);
+    // the fresh result also repairs the remembered ranges
+    assert.deepEqual((await t.chain.jobsCreatedBy(EMPLOYER, 9_200)).map((e) => e.jobId), [7n]);
   });
 });

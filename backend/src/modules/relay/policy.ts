@@ -62,6 +62,15 @@ export const RELAY_RULES: RelayRule[] = [
   rule("CareerSBT", "revokeByHolder", 120_000, "general", "WORKER", "경력증명 직접 철회"),
 ];
 
+/**
+ * failureReason of an UNKNOWN request whose signed forwarder nonce was used although no transaction of SlotIn is
+ * known for it (a send error after broadcasting): the outcome cannot be attributed. It stays UNKNOWN (the
+ * schema requires a tx hash for FAILED), does not block the user's next requests (nothing of it is still
+ * pending) and is never re-sent; a deposit draft with such a request is not deposited again.
+ */
+export const OUTCOME_UNATTRIBUTED = "outcome unknown: the forwarder nonce was used";
+export const isUnattributed = (r: { status: string; failureReason: string | null }) => r.status === "UNKNOWN" && r.failureReason?.startsWith(OUTCOME_UNATTRIBUTED) === true;
+
 export const ruleOf = (target: RelayTarget, fn: string) => RELAY_RULES.find((r) => r.target === target && r.fn === fn);
 
 export interface RelayContracts {

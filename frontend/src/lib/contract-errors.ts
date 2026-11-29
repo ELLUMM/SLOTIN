@@ -46,6 +46,21 @@ const MESSAGES: Record<string, string> = {
   ERC20InsufficientBalance: "토큰 잔액이 부족합니다.",
 };
 
+/** What to do after a time-boundary refusal (the relay simulation or the chain judged block.timestamp). */
+const TIME_HINT: Record<string, string> = {
+  WorkNotStarted: "체인 시각으로는 아직 근무 시작 전입니다. 새 블록(Sepolia 약 12초)이 생긴 뒤 다시 시도하세요.",
+  WorkAlreadyStarted: "체인 시각으로 근무 시작 시각이 지나 이 작업은 할 수 없습니다. 채용 확정 전 공고는 '미채용 만료 처리'로 예치금을 돌려받을 수 있습니다.",
+  WorkNotEnded: "체인 시각으로는 아직 근무 종료 전입니다. 종료 후 다시 시도하세요.",
+  DeadlineNotReached: "체인 시각으로는 아직 지급 기한 전입니다. 기한 후 다시 시도하세요.",
+  DeadlinePassed: "체인 시각으로 지급 기한이 지났습니다. 근로자는 '무응답 급여 청구'로 받을 수 있습니다.",
+};
+
+/** Guidance for a refusal whose text names a time-boundary error of JobEscrow; null otherwise. */
+export function timeBoundaryHint(reason: string): string | null {
+  const name = Object.keys(TIME_HINT).find((k) => new RegExp(`\\b${k}\\b`).test(reason));
+  return name === undefined ? null : `${MESSAGES[name] ?? ""} ${TIME_HINT[name]}`.trim();
+}
+
 const iface = new Interface([
   "error OwnableUnauthorizedAccount(address account)",
   "error NotAdmin()",

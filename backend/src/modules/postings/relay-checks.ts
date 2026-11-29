@@ -2,8 +2,11 @@
  * Backend checks applied to sponsored JobEscrow / MockToken calls (DECISIONS.md §9-9: "공고 생성·채용 제안은
  * 기존 Backend 검증 적용"). They mirror what the direct flow checks before the employer's own transaction:
  *   createJob   — the exact values of one of the employer's own draft postings (approved workplace, its
- *                 approved industry, on-chain employer role, terms hash of the stored canonical terms)
- *   approve     — spender = JobEscrow and amount = 0 or the wage of one of the employer's own drafts
+ *                 approved industry, on-chain employer role, terms hash of the stored canonical terms), before
+ *                 its workStart (chain time), no job of the draft on chain and no earlier attempt that may still
+ *                 execute (deposit.ts; re-checked in the send queue), token balance >= wage
+ *   approve     — spender = JobEscrow and amount = 0 (always allowed: withdrawing an approval) or the wage of
+ *                 one of the employer's own drafts that may still be deposited (deposit.ts), balance >= amount
  *   hireWorker  — the posting of that job is the employer's, still recruiting, terms intact (and DB condition
  *                 copies), the address is an applicant's linked wallet and the applicant is QUALIFIED now
  *                 (ACTIVE SBT + the posting's AND/OR conditions; unverifiable = refused)
@@ -21,17 +24,25 @@ import { AppError } from "../../http/errors.js";
 import { requireApprovedWorkplace } from "../workplaces/service.js";
 import { conditionCopyProblems, integrityProblems, judgePosting, type PostingDeps, requireQualified } from "./routes.js";
 import { QualificationReader } from "./qualification.js";
+import { chainView, type CreateJobGate, type DepositDeps, draftDeposit, requireNoDeposit } from "./deposit.js";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const refuse = (msg: string) => new AppError(409, "RELAY_CHECK_FAILED", msg);
 
 type Deps = Pick<PostingDeps, "db" | "roles" | "jobs" | "career" | "history" | "log">;
+/** createJob / approve also judge the draft's deposit (confirmations; relay outcomes re-checked, never re-sent) */
+type DepositCheckDeps = Deps & Pick<DepositDeps, "confirmations" | "refreshRelay">;
 
 async function ownDrafts(deps: Deps, user: User) {
   return deps.db.jobPosting.findMany({ where: { chainJobId: null, workplace: { ownerId: user.id } } });
 }
 
-export async function checkCreateJob(deps: Deps, user: User, a: { wage: bigint; workStart: bigint; workEnd: bigint; workCategoryCode: bigint; termsHash: string }) {
+async function requireBalance(deps: Deps, user: User, amount: bigint) {
+  const balance = await chainRead(() => deps.jobs.tokenBalance(user.walletAddress!));
+  if (balance < amount) throw new AppError(409, "INSUFFICIENT_BALANCE", `Your token balance (${balance}) is below the amount (${amount})`);
+}
+
+export async function checkCreateJob(deps: DepositCheckDeps, user: User, a: { wage: bigint; workStart: bigint; workEnd: bigint; workCategoryCode: bigint; termsHash: string }): Promise<{ postingId: number; gate: CreateJobGate }> {
   for (const p of await ownDrafts(deps, user)) {
     if (BigInt(p.wage) !== a.wage || p.workStart !== a.workStart || p.workEnd !== a.workEnd) continue;
     if (keccak256(new TextEncoder().encode(p.termsJson)).toLowerCase() !== a.termsHash.toLowerCase()) continue;
@@ -40,19 +51,36 @@ export async function checkCreateJob(deps: Deps, user: User, a: { wage: bigint; 
     if (BigInt(doc.workCategoryCode) !== a.workCategoryCode || approved.workCategoryCode !== Number(doc.workCategoryCode)) {
       throw new AppError(409, "WORK_CATEGORY_MISMATCH", "The workplace's approved industry changed");
     }
-    if (a.workStart <= (await chainRead(() => deps.jobs.latestBlockTime()))) throw refuse("The work start time has passed (chain time)");
-    return p;
+    // idempotency: one deposit per draft (its termsHash carries the draft's own salt)
+    // a complete log read (no remembered ranges): this decides whether a new deposit is allowed
+    const d = await draftDeposit(deps, p, user.walletAddress!, await chainView(deps.jobs, user.walletAddress!, { fresh: true }));
+    requireNoDeposit(d);
+    await requireBalance(deps, user, a.wage);
+    return { postingId: p.id, gate: { termsHash: d.termsHash, clearedIds: d.clearedIds } };
   }
   throw refuse("createJob does not match any of your draft postings");
 }
 
-export async function checkApprove(deps: Deps, user: User, a: { spender: string; amount: bigint }) {
+export async function checkApprove(deps: DepositCheckDeps, user: User, a: { spender: string; amount: bigint }) {
   if (!same(a.spender, deps.jobs.escrow)) throw refuse("approve is sponsored for JobEscrow only");
-  if (a.amount === 0n) return; // withdrawing an approval is always allowed
-  const drafts = await ownDrafts(deps, user);
-  const p = drafts.find((d) => BigInt(d.wage) === a.amount);
-  if (p === undefined) throw refuse("approve only the wage of one of your draft postings (or 0)");
-  await requireApprovedWorkplace(deps, user, p.workplaceId);
+  if (a.amount === 0n) return; // withdrawing an approval is always allowed (balance and drafts are not checked)
+  const drafts = (await ownDrafts(deps, user)).filter((d) => BigInt(d.wage) === a.amount);
+  if (drafts.length === 0) throw refuse("approve only the wage of one of your draft postings (or 0)");
+  await requireApprovedWorkplace(deps, user, drafts[0].workplaceId);
+  // an approval is sponsored only for a draft that may still be deposited (no job, nothing in flight, not expired)
+  const view = await chainView(deps.jobs, user.walletAddress!, { fresh: true });
+  let first: unknown = null;
+  for (const p of drafts) {
+    try {
+      requireNoDeposit(await draftDeposit(deps, p, user.walletAddress!, view));
+      await requireBalance(deps, user, a.amount);
+      return;
+    } catch (e) {
+      if (!(e instanceof AppError) || e.status === 503) throw e;
+      first ??= e;
+    }
+  }
+  throw first;
 }
 
 export async function checkAccept(deps: Deps, user: User) {

@@ -66,7 +66,7 @@ describe("postings -> application -> hire with real JobEscrow and CareerSBT (iso
     api = await startTestApi(db, {
       record,
       roles: { admin: () => escrow.getFunction("admin")() as Promise<string>, isEmployer: (a) => escrow.getFunction("isEmployer")(a) as Promise<boolean> },
-      jobs: ethersJobChain({ provider, escrow: await e.getAddress(), abi: esc.abi, chainId: 31337 }),
+      jobs: ethersJobChain({ provider, escrow: await e.getAddress(), abi: esc.abi, chainId: 31337, token: await t.getAddress() }),
       career: testCareer(careerChain),
     });
     boss = await makeUser(db, "boss@example.test", "EMPLOYER", { wallet: accounts[5] });

@@ -27,6 +27,8 @@ export class TxError extends Error {
   constructor(
     message: string,
     readonly hash?: string,
+    /** backend error code when SlotIn refused the request (nothing was sent) */
+    readonly code?: string,
   ) {
     super(message);
     this.name = "TxError";

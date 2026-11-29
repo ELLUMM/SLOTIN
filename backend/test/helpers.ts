@@ -147,7 +147,7 @@ export interface TestApi {
  */
 export async function startTestApi(
   db: Db,
-  opts: { env?: Env; record?: DeploymentRecord; relayerAddress?: string; roles?: EmployerRoles; career?: TestCareer; jobs?: JobChain; relay?: AppDeps["relay"]; history?: AppDeps["history"]; network?: AppDeps["network"]; log?: (m: string, d: unknown) => void } = {},
+  opts: { env?: Env; record?: DeploymentRecord; relayerAddress?: string; roles?: EmployerRoles; career?: TestCareer; jobs?: JobChain; relay?: AppDeps["relay"]; history?: AppDeps["history"]; network?: AppDeps["network"]; log?: (m: string, d: unknown) => void; chainConfirmations?: number } = {},
 ): Promise<TestApi> {
   const env = opts.env ?? localEnv();
   const record = opts.record ?? (await loadDeploymentRecord(env.deploymentFile));
@@ -168,6 +168,7 @@ export async function startTestApi(
     career: opts.career ?? testCareer(),
     ...(opts.relay === undefined ? {} : { relay: opts.relay }),
     ...(opts.history === undefined ? {} : { history: opts.history }),
+    ...(opts.chainConfirmations === undefined ? {} : { chainConfirmations: opts.chainConfirmations }),
     now: () => clock.now,
     log: opts.log ?? (() => {}),
   });

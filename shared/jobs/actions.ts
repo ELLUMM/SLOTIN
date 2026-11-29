@@ -98,6 +98,16 @@ export function availableActions(r: JobReads, me: string): JobAction[] {
   return out;
 }
 
+/** Actions without a time condition (dispute settlement): still offered when the chain time cannot be read. */
+export const TIME_FREE_ACTIONS: readonly JobAction["name"][] = ["proposeSettlement", "agreeSettlement", "rejectSettlement", "withdrawSettlement"];
+/** Actions allowed only before workStart: offered until the chain time reaches it (a warning shortly before). */
+export const BEFORE_START_ACTIONS: readonly JobAction["name"][] = ["withdrawOffer", "cancelJob", "acceptHire", "rejectOffer", "requestCancellation", "agreeCancellation", "rejectCancellation"];
+
+/** availableActions when the chain time is unknown: only the actions that do not depend on it. */
+export function actionsWithoutTime(r: Omit<JobReads, "now">, me: string): JobAction[] {
+  return availableActions({ ...r, now: 0n }, me).filter((a) => TIME_FREE_ACTIONS.includes(a.name));
+}
+
 export const ACTION_LABEL: Record<JobAction["name"], string> = {
   withdrawOffer: "채용 제안 철회",
   cancelJob: "채용 전 공고 취소 (예치금 반환)",

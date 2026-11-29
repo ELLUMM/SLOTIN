@@ -78,6 +78,11 @@ export function EmployerPostingNew() {
       await depositPosting(linked, d.posting.id, d.createJob, setMsg);
       navigate("/employer/jobs?tab=모집 중");
     } catch (e) {
+      // sent but not confirmed yet: not a failure — the jobs screen keeps checking the draft (never re-sent)
+      if (e instanceof DepositError && e.stage === "pending") {
+        navigate("/employer/jobs?tab=예치 미완료", { state: { notice: e.message } });
+        return;
+      }
       if (e instanceof DepositError && e.stage === "createJob") setPendingApproval(e.escrow);
       setMsg(`실패: ${(e as Error).message}${e instanceof DepositError ? " (공고·채용·거래의 '예치 미완료'에서 이어서 진행할 수 있습니다)" : ""}`);
     } finally {

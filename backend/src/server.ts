@@ -97,7 +97,15 @@ export async function startServer(env: Env, log: (line: string) => void = consol
       history,
       relay: { net, limits: env.relay },
       chainConfirmations: env.chainConfirmations,
-      jobs: ethersJobChain({ provider, escrow: record.contracts.JobEscrow.address, abi: record.contracts.JobEscrow.abi as unknown[], chainId: record.chainId }),
+      jobs: ethersJobChain({
+        provider,
+        escrow: record.contracts.JobEscrow.address,
+        abi: record.contracts.JobEscrow.abi as unknown[],
+        chainId: record.chainId,
+        token: record.contracts.MockToken.address,
+        deployBlock: record.deployBlock,
+        logChunkBlocks: env.logChunkBlocks, // deposit recovery: same range limit as the trade history
+      }),
       network: env.network,
       record,
       provider,

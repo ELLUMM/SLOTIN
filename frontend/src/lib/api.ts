@@ -1,6 +1,10 @@
 /**
  * Backend API client (through the dev-server proxy /api). The JWT is kept in sessionStorage: it is cleared
  * when the tab closes and is not shared across tabs (MVP choice; DECISIONS.md §15.11).
+ *
+ * A 401 to a request that carried the JWT means the session expired or became invalid: the token is dropped
+ * and SESSION_EXPIRED_EVENT tells the app to sign out and ask for a new login (App.tsx). A transaction already
+ * sent is not touched: its state stays on the server and the chain and is shown again after the new login.
  */
 import { koreanApiMessage } from "./api-errors.ts";
 
@@ -28,6 +32,14 @@ export class ApiError extends Error {
 }
 
 export const getToken = () => sessionStorage.getItem(TOKEN_KEY);
+/** Fired once a request with the JWT got 401 (expired / invalid session). */
+export const SESSION_EXPIRED_EVENT = "slotin:session-expired";
+
+function onUnauthorized(res: Response, sentToken: string | null) {
+  if (res.status !== 401 || sentToken === null) return;
+  if (getToken() === sentToken) setToken(null);
+  window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+}
 export const setToken = (token: string | null) => (token === null ? sessionStorage.removeItem(TOKEN_KEY) : sessionStorage.setItem(TOKEN_KEY, token));
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -36,6 +48,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   if (token !== null) headers.authorization = `Bearer ${token}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  onUnauthorized(res, token);
   const data = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string } } & T;
   if (!res.ok) throw new ApiError(res.status, data.error?.code ?? "HTTP_ERROR", data.error?.message ?? res.statusText);
   return data;
@@ -47,6 +60,7 @@ export async function upload<T>(path: string, field: string, file: File): Promis
   form.append(field, file);
   const token = getToken();
   const res = await fetch(`/api${path}`, { method: "POST", headers: token === null ? {} : { authorization: `Bearer ${token}` }, body: form });
+  onUnauthorized(res, token);
   const data = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string } } & T;
   if (!res.ok) throw new ApiError(res.status, data.error?.code ?? "HTTP_ERROR", data.error?.message ?? res.statusText);
   return data;
@@ -56,6 +70,7 @@ export async function upload<T>(path: string, field: string, file: File): Promis
 export async function downloadBlobUrl(path: string): Promise<string> {
   const token = getToken();
   const res = await fetch(`/api${path}`, { headers: token === null ? {} : { authorization: `Bearer ${token}` } });
+  onUnauthorized(res, token);
   if (!res.ok) throw new ApiError(res.status, "HTTP_ERROR", `HTTP ${res.status}`);
   return URL.createObjectURL(await res.blob());
 }
@@ -81,6 +96,7 @@ export async function uploadForm<T>(path: string, fields: Record<string, string>
   form.append(field, file);
   const token = getToken();
   const res = await fetch(`/api${path}`, { method: "POST", headers: token === null ? {} : { authorization: `Bearer ${token}` }, body: form });
+  onUnauthorized(res, token);
   const data = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string } } & T;
   if (!res.ok) throw new ApiError(res.status, data.error?.code ?? "HTTP_ERROR", data.error?.message ?? res.statusText);
   return data;

@@ -19,17 +19,21 @@
  *      that mines only with transactions, the latest block may be minutes old while the next block takes
  *      the wall-clock time, and the forwarder judges the deadline by that next block (DECISIONS.md §16 F)
  *   4. backend checks of the call (createJob / approve / hireWorker: postings/relay-checks.ts;
- *      revokeByHolder: the caller's own token)
+ *      revokeByHolder: the caller's own token). createJob: one deposit per draft (postings/deposit.ts)
  *   5. one unfinished request per user at a time (sequential per user)
  *   6. per-user limits over the last 24 h (worker / employer general calls; faucet per worker account —
  *      employers' faucet calls are not counted, DECISIONS.md §16 2026-11-29; the platform spend cap still applies)
  *   7. signature recovered at the current forwarder nonce = from, Forwarder.verify; a request already used
  *      is recognised by its signature hash; the EIP-712 digest (domain + nonce) is unique (duplicates refused)
  *   then in the single in-process send queue (one relayer transaction at a time):
- *   8. verify again, full simulation (estimateGas of execute; the inner custom error decoded on failure)
+ *   8. createJob: no other attempt of the same draft appeared or restarted since check 4 (serialised here,
+ *      so two requests of one draft can never both be sent); verify again, full simulation (estimateGas of
+ *      execute; the inner custom error decoded on failure)
  *   9. fee caps, platform spend cap over the last 24 h (worst case of this request + actual cost of sent ones),
  *      relayer balance
  *  10. send, wait for the receipt: SUCCEEDED / FAILED, or UNKNOWN when none arrives in time
+ * A process stop while a request is RECEIVED may fall between sending and recording the hash: at startup such a
+ * row becomes UNKNOWN and is decided by the forwarder nonce and the signed deadline (never assumed unsent).
  */
 import { Router } from "express";
 import { getAddress, keccak256 } from "ethers";
@@ -45,7 +49,8 @@ import { AppError } from "../../http/errors.js";
 import { idParam, isUniqueViolation, notFound, parse, type ReviewDeps } from "../common.js";
 import type { PostingDeps } from "../postings/routes.js";
 import { checkAccept, checkApprove, checkCreateJob, checkHire } from "../postings/relay-checks.js";
-import { decodeAllowed, decodeRevert, type DecodedCall, isSponsoredRole, RELAY_RULES, type RelayContracts } from "./policy.js";
+import { type CreateJobGate, queueGateProblem } from "../postings/deposit.js";
+import { decodeAllowed, decodeRevert, type DecodedCall, isSponsoredRole, isUnattributed, OUTCOME_UNATTRIBUTED, RELAY_RULES, type RelayContracts } from "./policy.js";
 
 export interface RelayDeps extends ReviewDeps {
   net: RelayNetwork;
@@ -54,7 +59,12 @@ export interface RelayDeps extends ReviewDeps {
   career: CareerChain;
   limits: RelayConfig;
   signatureTtlSeconds: number;
+  /** confirmations required before a deposit receipt is trusted (CHAIN_CONFIRMATIONS) */
+  confirmations: number;
 }
+
+/** A call that passed checks 1-4; createJob carries the draft gate re-checked in the send queue. */
+type CheckedCall = DecodedCall & { gate?: CreateJobGate };
 
 const DAY_MS = 24 * 3600 * 1000;
 const UNFINISHED = ["RECEIVED", "SUBMITTED", "UNKNOWN"] as const;
@@ -154,7 +164,7 @@ export function relayService(deps: RelayDeps) {
   }
 
   /** Checks 1-4 (no state change). */
-  async function validate(user: User, req: ForwardRequest): Promise<DecodedCall> {
+  async function validate(user: User, req: ForwardRequest): Promise<CheckedCall> {
     // admin accounts are never sponsored (faucet included); checked before anything else is read
     if (!isSponsoredRole(user.role)) throw relayError(403, "RELAY_NOT_ALLOWED", "Admin accounts are not gas-sponsored; send admin transactions from your own wallet");
     if (user.walletAddress === null || getAddress(req.from) !== getAddress(user.walletAddress)) {
@@ -169,10 +179,12 @@ export function relayService(deps: RelayDeps) {
     if (req.deadline < ref) throw relayError(400, "RELAY_EXPIRED", "The signed request has expired");
     if (req.deadline > ref + BigInt(deps.signatureTtlSeconds) + 60n) throw relayError(400, "RELAY_DEADLINE", `deadline may be at most ${deps.signatureTtlSeconds} s ahead`);
     const a = call.args;
+    const checkDeps = { ...deps, refreshRelay: refresh };
     if (call.target === "JobEscrow" && call.fn === "createJob") {
-      await checkCreateJob(deps, user, { wage: a[0], workStart: a[1], workEnd: a[2], workCategoryCode: a[3], termsHash: a[4] });
+      const { gate } = await checkCreateJob(checkDeps, user, { wage: a[0], workStart: a[1], workEnd: a[2], workCategoryCode: a[3], termsHash: a[4] });
+      return { ...call, gate };
     } else if (call.target === "MockToken" && call.fn === "approve") {
-      await checkApprove(deps, user, { spender: a[0], amount: a[1] });
+      await checkApprove(checkDeps, user, { spender: a[0], amount: a[1] });
     } else if (call.target === "JobEscrow" && call.fn === "hireWorker") {
       await checkHire(deps, user, { jobId: a[0], worker: a[1] });
     } else if (call.target === "JobEscrow" && call.fn === "acceptHire") {
@@ -185,32 +197,48 @@ export function relayService(deps: RelayDeps) {
   }
 
   /** Checks 8-10 inside the send queue; updates the row. */
-  async function submit(id: number, req: ForwardRequest, call: DecodedCall): Promise<RelayRequest> {
+  async function submit(id: number, req: ForwardRequest, call: CheckedCall): Promise<RelayRequest> {
     return queue.run(async () => {
       const row = await db.relayRequest.findUniqueOrThrow({ where: { id } });
       const reject = async (code: string, reason: string) => {
         await db.relayRequest.update({ where: { id }, data: { status: "REJECTED", failureReason: `${code}: ${reason}` } });
         throw relayError(409, code, reason);
       };
-      if ((await chainRead(() => net.nonce(req.from))).toString() !== row.forwarderNonce || !(await chainRead(() => net.verify(req)))) {
-        await reject("RELAY_SIGNATURE_STALE", "The signed request is no longer valid (used, expired or replaced); sign again");
+      // checks before sending; a node error here leaves nothing sent: the row is closed (REJECTED), never left RECEIVED
+      const checks = async () => {
+        if (call.gate !== undefined) {
+          const problem = await queueGateProblem(db, row, call.gate);
+          if (problem !== null) await reject("DEPOSIT_PENDING", `Not sent: ${problem}`);
+        }
+        if ((await chainRead(() => net.nonce(req.from))).toString() !== row.forwarderNonce || !(await chainRead(() => net.verify(req)))) {
+          await reject("RELAY_SIGNATURE_STALE", "The signed request is no longer valid (used, expired or replaced); sign again");
+        }
+        const sim = await chainRead(() => net.simulate(req, (to, data) => decodeRevert(deps.contracts, to, data)));
+        if (!sim.ok) {
+          if (sim.reason.startsWith("ERC2771ForwarderExpiredRequest")) return await reject("RELAY_EXPIRED", `The signed request is expired at the next block's time (${sim.reason}); sign again`);
+          return await reject("RELAY_SIMULATION_FAILED", sim.reason);
+        }
+        const fee = await chainRead(() => net.feeData());
+        if (fee.maxFeePerGas > deps.limits.maxFeePerGasWei) await reject("RELAY_FEE_CAP", "Network fees are above the sponsoring cap now; try again later");
+        const maxPriorityFeePerGas = fee.maxPriorityFeePerGas > deps.limits.maxPriorityFeePerGasWei ? deps.limits.maxPriorityFeePerGasWei : fee.maxPriorityFeePerGas;
+        const maxFeePerGas = fee.maxFeePerGas < maxPriorityFeePerGas ? maxPriorityFeePerGas : fee.maxFeePerGas;
+        const gasLimit = (sim.gas * 12n) / 10n; // 20 % headroom over the estimate (the signed gas caps the inner call)
+        const worst = gasLimit * maxFeePerGas;
+        const since = new Date(deps.now() - DAY_MS);
+        const sent = await db.relayRequest.findMany({ where: { requestedAt: { gte: since }, status: { in: [...SPENT] } }, select: { gasCostWei: true, gasLimit: true, maxFeePerGas: true } });
+        const spent = sent.reduce((acc, r) => acc + (r.gasCostWei !== null ? BigInt(r.gasCostWei) : BigInt(r.gasLimit ?? "0") * BigInt(r.maxFeePerGas ?? "0")), 0n);
+        if (spent + worst > deps.limits.dailyBudgetWei) await reject("RELAY_BUDGET", "The platform's daily sponsoring budget is used up; try again later");
+        if ((await chainRead(() => net.relayerBalance())) < worst) await reject("RELAYER_LOW_BALANCE", "The relayer's balance is too low; sponsoring is paused");
+        return { gasLimit, maxFeePerGas, maxPriorityFeePerGas };
+      };
+      let limits: Awaited<ReturnType<typeof checks>>;
+      try {
+        limits = await checks();
+      } catch (e) {
+        await db.relayRequest.updateMany({ where: { id, status: "RECEIVED" }, data: { status: "REJECTED", failureReason: `RELAY_UNAVAILABLE: not sent (${(e as Error).message})` } });
+        throw e;
       }
-      const sim = await chainRead(() => net.simulate(req, (to, data) => decodeRevert(deps.contracts, to, data)));
-      if (!sim.ok) {
-        if (sim.reason.startsWith("ERC2771ForwarderExpiredRequest")) return reject("RELAY_EXPIRED", `The signed request is expired at the next block's time (${sim.reason}); sign again`);
-        return reject("RELAY_SIMULATION_FAILED", sim.reason);
-      }
-      const fee = await chainRead(() => net.feeData());
-      if (fee.maxFeePerGas > deps.limits.maxFeePerGasWei) await reject("RELAY_FEE_CAP", "Network fees are above the sponsoring cap now; try again later");
-      const maxPriorityFeePerGas = fee.maxPriorityFeePerGas > deps.limits.maxPriorityFeePerGasWei ? deps.limits.maxPriorityFeePerGasWei : fee.maxPriorityFeePerGas;
-      const maxFeePerGas = fee.maxFeePerGas < maxPriorityFeePerGas ? maxPriorityFeePerGas : fee.maxFeePerGas;
-      const gasLimit = (sim.gas * 12n) / 10n; // 20 % headroom over the estimate (the signed gas caps the inner call)
-      const worst = gasLimit * maxFeePerGas;
-      const since = new Date(deps.now() - DAY_MS);
-      const sent = await db.relayRequest.findMany({ where: { requestedAt: { gte: since }, status: { in: [...SPENT] } }, select: { gasCostWei: true, gasLimit: true, maxFeePerGas: true } });
-      const spent = sent.reduce((acc, r) => acc + (r.gasCostWei !== null ? BigInt(r.gasCostWei) : BigInt(r.gasLimit ?? "0") * BigInt(r.maxFeePerGas ?? "0")), 0n);
-      if (spent + worst > deps.limits.dailyBudgetWei) await reject("RELAY_BUDGET", "The platform's daily sponsoring budget is used up; try again later");
-      if ((await chainRead(() => net.relayerBalance())) < worst) await reject("RELAYER_LOW_BALANCE", "The relayer's balance is too low; sponsoring is paused");
+      const { gasLimit, maxFeePerGas, maxPriorityFeePerGas } = limits;
       let txHash: string;
       try {
         txHash = await net.send(req, { gasLimit, maxFeePerGas, maxPriorityFeePerGas });
@@ -246,7 +274,7 @@ export function relayService(deps: RelayDeps) {
 
   /** Re-checks an unclear outcome (never sends). */
   async function refresh(r: RelayRequest): Promise<RelayRequest> {
-    if (r.status !== "SUBMITTED" && r.status !== "UNKNOWN") return r;
+    if ((r.status !== "SUBMITTED" && r.status !== "UNKNOWN") || isUnattributed(r)) return r;
     if (r.txHash !== null) {
       const receipt = await chainRead(() => net.receipt(r.txHash!));
       if (receipt !== null) {
@@ -261,8 +289,9 @@ export function relayService(deps: RelayDeps) {
         await db.relayRequest.update({ where: { id: r.id }, data: { status: "REJECTED", failureReason: "not executed before the signed deadline" } });
       }
     } else if (r.txHash === null) {
-      // the nonce was used, but no transaction of ours is known: the outcome cannot be attributed here
-      await db.relayRequest.update({ where: { id: r.id }, data: { status: "FAILED", failureReason: "outcome unknown: the forwarder nonce was used; check the on-chain state before acting again" } });
+      // the nonce was used, but no transaction of ours is known: the outcome cannot be attributed here. FAILED
+      // needs a tx hash (schema check), so it stays UNKNOWN with this reason (final; see OUTCOME_UNATTRIBUTED)
+      await db.relayRequest.update({ where: { id: r.id }, data: { status: "UNKNOWN", failureReason: `${OUTCOME_UNATTRIBUTED}; check the on-chain state before acting again` } });
     }
     return db.relayRequest.findUniqueOrThrow({ where: { id: r.id } });
   }
@@ -274,11 +303,10 @@ export function relayService(deps: RelayDeps) {
       throw relayError(409, "RELAY_ALREADY_USED", "This signed request was already used; sign again");
     }
     const call = await validate(user, req);
-    // 5. sequential per user
-    const busy = await db.relayRequest.findFirst({ where: { userId: user.id, status: { in: [...UNFINISHED] } } });
-    if (busy !== null) {
+    // 5. sequential per user (an unattributable outcome is final: it no longer blocks)
+    for (const busy of await db.relayRequest.findMany({ where: { userId: user.id, status: { in: [...UNFINISHED] } } })) {
       const fresh = await refresh(busy);
-      if ((UNFINISHED as readonly string[]).includes(fresh.status)) throw relayError(409, "RELAY_BUSY", "Your previous sponsored request is still being processed");
+      if ((UNFINISHED as readonly string[]).includes(fresh.status) && !isUnattributed(fresh)) throw relayError(409, "RELAY_BUSY", "Your previous sponsored request is still being processed");
     }
     // 6. limits
     const u = await usage(user);
@@ -319,8 +347,8 @@ export function relayService(deps: RelayDeps) {
     if (row.status !== "REJECTED" && row.status !== "FAILED") throw relayError(409, "INVALID_STATE", "Only a rejected or failed request can be retried");
     const req = fromJson(row.requestJson);
     const call = await validate(user, req);
-    const busy = await db.relayRequest.findFirst({ where: { userId: user.id, status: { in: [...UNFINISHED] }, id: { not: id } } });
-    if (busy !== null) throw relayError(409, "RELAY_BUSY", "Your previous sponsored request is still being processed");
+    const busy = (await db.relayRequest.findMany({ where: { userId: user.id, status: { in: [...UNFINISHED] }, id: { not: id } } })).filter((r) => !isUnattributed(r));
+    if (busy.length > 0) throw relayError(409, "RELAY_BUSY", "Your previous sponsored request is still being processed");
     const u = await usage(user);
     if (call.rule.kind === "general" && u.general >= u.generalLimit) throw relayError(429, "RELAY_LIMIT", `Daily sponsored request limit reached (${u.generalLimit} per 24 h)`);
     if (call.rule.kind === "faucet" && u.faucetLimit !== null && u.faucet >= u.faucetLimit) throw relayError(429, "RELAY_FAUCET_LIMIT", `Faucet limit reached (${u.faucetLimit} per 24 h)`);
@@ -329,10 +357,14 @@ export function relayService(deps: RelayDeps) {
     return submit(id, req, call);
   }
 
-  /** Startup: rows left RECEIVED by a stopped process were never sent. */
+  /**
+   * Startup: a row left RECEIVED by a stopped process may have been sent just before the stop (the hash is
+   * recorded after sending): it becomes UNKNOWN and refresh() decides it — nonce unused after the signed
+   * deadline = REJECTED (never executed), nonce used = FAILED "outcome unknown" (checked on chain before acting).
+   */
   async function recover() {
-    await db.relayRequest.updateMany({ where: { status: "RECEIVED" }, data: { status: "REJECTED", failureReason: "server stopped before sending; retry explicitly" } });
-    for (const r of await db.relayRequest.findMany({ where: { status: { in: ["SUBMITTED", "UNKNOWN"] } } })) {
+    await db.relayRequest.updateMany({ where: { status: "RECEIVED" }, data: { status: "UNKNOWN", failureReason: "server stopped while processing; the outcome is checked from the forwarder nonce" } });
+    for (const r of (await db.relayRequest.findMany({ where: { status: { in: ["SUBMITTED", "UNKNOWN"] } } })).filter((x) => !isUnattributed(x))) {
       try {
         await refresh(r);
       } catch (e) {

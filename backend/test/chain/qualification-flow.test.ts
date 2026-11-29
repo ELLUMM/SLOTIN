@@ -145,7 +145,7 @@ describe("hiring conditions with real SBTs and trades (isolated test node)", () 
     const careerChain = ethersCareerChain({ provider, address: await s.getAddress(), abi: ca.abi, chainId: 31337, policyHash: POLICY_HASH, deployBlock: 0 });
     const career = testCareer(careerChain, { record: { ...fakeCareerRecord(new FakeCareerChain(accounts[0])), address: await s.getAddress(), abi: ca.abi } });
     const record = { chainId: 31337, deployBlock, forwarderDomain: { name: "SlotInForwarder", version: "1" }, contracts: { Forwarder: { address: await f.getAddress(), abi: fa.abi }, MockToken: { address: await t.getAddress(), abi: ma.abi }, JobEscrow: { address: await e.getAddress(), abi: ea.abi } } } as unknown as DeploymentRecord;
-    const jobs = ethersJobChain({ provider, escrow: await e.getAddress(), abi: ea.abi, chainId: 31337 });
+    const jobs = ethersJobChain({ provider, escrow: await e.getAddress(), abi: ea.abi, chainId: 31337, token: await t.getAddress() });
     const roles = { admin: () => escrow.getFunction("admin")() as Promise<string>, isEmployer: (x: string) => escrow.getFunction("isEmployer")(x) as Promise<boolean> };
     api = await startTestApi(db, { record, history, jobs, career, roles });
     failingApi = await startTestApi(db, { record, history: failing, jobs, career, roles });

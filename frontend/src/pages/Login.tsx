@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { useSession } from "../App.tsx";
 import logo from "../assets/logo-light.png";
 import { homeOf } from "../components/AppHeader.tsx";
@@ -31,8 +31,10 @@ function PasswordField({ id, label, value, onChange, autoComplete }: { id: strin
 }
 
 export function Login() {
-  const { setUser } = useSession();
+  const { setUser, notice } = useSession();
   const navigate = useNavigate();
+  // back to the page that needed the login (e.g. after the session expired there)
+  const from = (useLocation().state as { from?: string } | null)?.from;
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -59,7 +61,7 @@ export function Login() {
       const r = await api<{ token: string; user: PublicUser }>("POST", "/auth/login", { email, password });
       setToken(r.token);
       setUser(r.user);
-      navigate(homeOf(r.user.role), { replace: true });
+      navigate(from && from !== "/login" ? from : homeOf(r.user.role), { replace: true });
     } catch (err) {
       setPassword("");
       setConfirm("");
@@ -98,6 +100,11 @@ export function Login() {
               회원가입
             </button>
           </div>
+          {notice && mode === "login" && (
+            <div className="notice warn" role="status">
+              {notice}
+            </div>
+          )}
           <form onSubmit={submit} role="tabpanel">
             {mode === "signup" && (
               <div className="field">

@@ -54,7 +54,7 @@ describe("gas sponsoring through POST /relay (isolated test node, zero-ETH users
   let workplaceId: number;
   const apis: TestApi[] = [];
   let api: TestApi;
-  let start: (limits?: Partial<RelayConfig>) => Promise<TestApi>;
+  let start: (limits?: Partial<RelayConfig>, confirmations?: number) => Promise<TestApi>;
 
   before(async () => {
     provider = new JsonRpcProvider(RPC, undefined, { staticNetwork: true });
@@ -86,12 +86,13 @@ describe("gas sponsoring through POST /relay (isolated test node, zero-ETH users
     const career = testCareer(careerChain, { record: { ...fakeCareerRecord(new FakeCareerChain(accounts[0])), address: await s.getAddress(), abi: car.abi } });
     net = await ethersRelayNetwork({ provider, forwarder: await f.getAddress(), chainId: 31337, domain: { name: "SlotInForwarder", version: "1" }, relayer: { kind: "node-account", index: 19 } });
     db = await emptyTestDb();
-    start = async (limits = {}) => {
+    start = async (limits = {}, confirmations?: number) => {
       const a = await startTestApi(db, {
+        ...(confirmations === undefined ? {} : { chainConfirmations: confirmations }),
         record,
         relayerAddress: net.relayer,
         roles: { admin: () => escrow.getFunction("admin")() as Promise<string>, isEmployer: (x) => escrow.getFunction("isEmployer")(x) as Promise<boolean> },
-        jobs: ethersJobChain({ provider, escrow: await e.getAddress(), abi: esc.abi, chainId: 31337 }),
+        jobs: ethersJobChain({ provider, escrow: await e.getAddress(), abi: esc.abi, chainId: 31337, token: await t.getAddress() }),
         career,
         relay: { net, limits: { ...DEFAULT_RELAY, receiptTimeoutMs: 30_000, ...limits } },
       });
@@ -363,5 +364,54 @@ describe("gas sponsoring through POST /relay (isolated test node, zero-ETH users
     const stale = await relay(boss, await signed(bossKey, token, "approve", [escAddr, 0n], { nonce: n - 1n }));
     assert.deepEqual([stale.status, stale.body.error?.code], [400, "RELAY_INVALID_SIGNATURE"]);
     assert.equal(await db.relayRequest.count(), rows);
+  });
+
+  it("one deposit per draft with 2 confirmations: activation waits, a retry is refused, recovery links once; a duplicate job is listed and refunded", async () => {
+    const api2 = await start({}, 2);
+    const escAddr = await escrow.getAddress();
+    await ok(boss, await signed(bossKey, token, "faucet", []));
+    const t0 = await now();
+    const d = await req("POST", "/postings", { workplaceId, title: "중복 방지", wage: WAGE.toString(), workStart: String(t0 + 3600n), workEnd: String(t0 + 7200n), externalMonthsMin: 0 }, boss, api2);
+    assert.equal(d.status, 201, JSON.stringify(d.body));
+    const c = d.body.createJob;
+    const args = [c.wage, c.workStart, c.workEnd, c.workCategoryCode, c.termsHash];
+    const relay2 = (request: unknown) => relay(boss, request, api2);
+    assert.equal((await relay2(await signed(bossKey, token, "approve", [escAddr, c.wage]))).body.relay.status, "SUCCEEDED");
+    const created = await relay2(await signed(bossKey, escrow, "createJob", args, { gas: 300_000n }));
+    assert.equal(created.body.relay.status, "SUCCEEDED", JSON.stringify(created.body));
+    const jobsBefore = (await escrow.getFunction("nextJobId")()) as bigint;
+    // 1 confirmation: not linked yet, and not a failure
+    assert.equal((await req("POST", `/postings/${d.body.posting.id}/activate`, { txHash: created.body.relay.txHash }, boss, api2)).body.error.code, "TX_PENDING");
+    assert.equal((await req("POST", `/postings/${d.body.posting.id}/recover`, {}, boss, api2)).body.recovery.state, "PENDING");
+    // a retry of the same draft is refused before it is sent (approve and createJob)
+    assert.equal((await relay2(await signed(bossKey, escrow, "createJob", args, { gas: 300_000n }))).body.error.code, "DRAFT_ALREADY_DEPOSITED");
+    assert.equal((await relay2(await signed(bossKey, token, "approve", [escAddr, c.wage]))).body.error.code, "DRAFT_ALREADY_DEPOSITED");
+    assert.equal(await escrow.getFunction("nextJobId")(), jobsBefore); // no second job
+    await provider.send("evm_mine", []);
+    const r = await req("POST", `/postings/${d.body.posting.id}/recover`, {}, boss, api2);
+    assert.equal(r.body.recovery.state, "ACTIVE", JSON.stringify(r.body));
+    const linkedId = r.body.recovery.jobId as string;
+    assert.equal((await req("POST", `/postings/${d.body.posting.id}/recover`, {}, boss, api2)).body.recovery.jobId, linkedId);
+    // a duplicate made outside SlotIn (the employer's own transaction, like a deposit before this check existed)
+    const admin = await provider.getSigner(0);
+    await (await admin.sendTransaction({ to: bossKey.address, value: parseEther("1") })).wait();
+    const bossSigner = bossKey.connect(provider);
+    // the employer's first own transactions (account nonces 0 and 1, set explicitly: no cached nonce read)
+    await (await (token.connect(bossSigner) as Contract).getFunction("approve")(escAddr, c.wage, { nonce: 0 })).wait();
+    await (await (escrow.connect(bossSigner) as Contract).getFunction("createJob")(...args, { nonce: 1 })).wait();
+    await provider.send("evm_mine", []);
+    const list = await req("GET", "/employer/unlinked-jobs", undefined, boss, api2);
+    const dup = list.body.jobs.find((j: { reason: string; postingId: number }) => j.postingId === d.body.posting.id);
+    assert.ok(dup !== undefined, JSON.stringify(list.body));
+    assert.deepEqual([dup.reason, dup.action, dup.postingActive], ["DUPLICATE", "cancelJob", true]);
+    assert.notEqual(dup.jobId, linkedId);
+    const before = await slot(bossKey.address);
+    assert.equal((await relay2(await signed(bossKey, escrow, "cancelJob", [BigInt(dup.jobId)], { gas: 200_000n }))).body.relay.status, "SUCCEEDED");
+    assert.equal((await slot(bossKey.address)) - before, WAGE);
+    const after2 = await req("GET", "/employer/unlinked-jobs", undefined, boss, api2);
+    assert.equal(after2.body.jobs.some((j: { jobId: string }) => j.jobId === dup.jobId), false);
+    // refunding again is refused by the simulation (nothing sent); the linked posting is unchanged
+    assert.equal((await relay2(await signed(bossKey, escrow, "cancelJob", [BigInt(dup.jobId)], { gas: 200_000n }))).body.error.code, "RELAY_SIMULATION_FAILED");
+    assert.equal((await db.jobPosting.findUniqueOrThrow({ where: { id: d.body.posting.id } })).chainJobId, linkedId);
   });
 });

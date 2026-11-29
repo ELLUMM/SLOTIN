@@ -11,10 +11,18 @@ import { limitsStore, type RelayLimits } from "../lib/relay.ts";
 
 const fmt = (iso: string | null) => (iso === null ? "-" : new Date(iso).toLocaleString("ko-KR"));
 
-export function useRelayLimits(): RelayLimits | null {
+export interface RelayLimitsLoad {
+  limits: RelayLimits | null;
+  /** the last load failed (network, session, server): shown with a retry, never as "loading" forever */
+  error: string | null;
+  retry(): void;
+}
+
+export function useRelayLimitsLoad(): RelayLimitsLoad {
   const { user } = useSession();
   const key = user ? `${user.id}:${user.walletAddress ?? ""}` : null;
-  const [state, setState] = useState<{ key: string; limits: RelayLimits } | null>(null);
+  const [state, setState] = useState<{ key: string; limits: RelayLimits | null; error: string | null } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (key === null || !user?.walletAddress) {
       setState(null);
@@ -25,10 +33,12 @@ export function useRelayLimits(): RelayLimits | null {
       limitsStore
         .load(key, () => api<RelayLimits>("GET", "/relay/limits"), refresh)
         .then((limits) => {
-          if (alive && limits !== null) setState({ key, limits });
+          if (alive && limits !== null) setState({ key, limits, error: null });
         })
-        .catch(() => undefined);
-    load(false);
+        .catch((e: Error) => {
+          if (alive) setState((s) => ({ key, limits: s?.key === key ? s.limits : null, error: e.message }));
+        });
+    load(attempt > 0);
     const unsubscribe = limitsStore.subscribe(() => load(true));
     // MetaMask account switch: drop and reload (the linked wallet itself is checked before every signature)
     const onAccounts = () => {
@@ -43,13 +53,18 @@ export function useRelayLimits(): RelayLimits | null {
       unsubscribe();
       eth?.removeListener?.("accountsChanged", onAccounts);
     };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-  return state !== null && state.key === key ? state.limits : null;
+  }, [key, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mine = state !== null && state.key === key ? state : null;
+  return { limits: mine?.limits ?? null, error: mine?.error ?? null, retry: () => setAttempt((n) => n + 1) };
+}
+
+export function useRelayLimits(): RelayLimits | null {
+  return useRelayLimitsLoad().limits;
 }
 
 /** "Faucet unavailable" reason, or null when it may be used. */
-export function faucetBlockedReason(l: RelayLimits | null): string | null {
-  if (l === null) return "대납 한도를 불러오는 중";
+export function faucetBlockedReason(l: RelayLimits | null, error: string | null = null): string | null {
+  if (l === null) return error === null ? "대납 한도를 불러오는 중" : `대납 한도를 불러오지 못했습니다 (${error})`;
   if (!l.usage.faucetAvailable) return `테스트 토큰 받기는 24시간에 ${l.usage.faucetLimit}번만 대납됩니다. 다음 가능: ${fmt(l.usage.faucetNextAt)}`;
   return null;
 }
@@ -60,15 +75,23 @@ export function faucetBlockedReason(l: RelayLimits | null): string | null {
  */
 export function GasCard() {
   const { user } = useSession();
-  const limits = useRelayLimits();
+  const { limits, error, retry } = useRelayLimitsLoad();
   if (user?.role === "ADMIN") return null;
   const u = limits?.usage;
   return (
     <div className="card">
       <div className="row">
         <b>가스비 대납 잔여</b>
-        <b>{u ? `${u.generalRemaining} / ${u.generalLimit}회` : "조회 중"}</b>
+        <b>{u ? `${u.generalRemaining} / ${u.generalLimit}회` : error ? "조회 실패" : "조회 중"}</b>
       </div>
+      {!u && error && (
+        <p className="muted small">
+          대납 한도를 불러오지 못했습니다.{" "}
+          <button type="button" className="link plain small" onClick={retry}>
+            다시 시도
+          </button>
+        </p>
+      )}
       <div className="bar" aria-hidden="true">
         <span style={{ width: u ? `${(u.generalRemaining / Math.max(1, u.generalLimit)) * 100}%` : "0%" }} />
       </div>

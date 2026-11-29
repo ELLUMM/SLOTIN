@@ -61,6 +61,8 @@ const ROLES: Record<string, Role[] | "*"> = {
   "GET /employer/postings": ["EMPLOYER"],
   "POST /postings": ["EMPLOYER"],
   "POST /postings/:id/activate": ["EMPLOYER"],
+  "POST /postings/:id/recover": ["EMPLOYER"],
+  "GET /employer/unlinked-jobs": ["EMPLOYER"],
   "GET /postings/:id/applications": ["EMPLOYER"],
   "POST /postings/:id/hire-check": ["EMPLOYER"],
   // worker
@@ -200,6 +202,8 @@ describe("security: route table, roles, headers", () => {
     });
     assert.equal((await api.request("GET", `/postings/${draft.id}`, undefined, b.headers)).status, 404);
     assert.equal((await api.request("GET", `/postings/${draft.id}`, undefined, users.WORKER.headers)).status, 404);
+    // nor recoverable by them (deposit recovery of another employer's draft)
+    assert.equal((await api.request("POST", `/postings/${draft.id}/recover`, {}, b.headers)).status, 404);
     // per-user lists leave out other users' rows
     const [wa, wb] = [users.WORKER, await makeUser(db, "sec-worker-b@example.test", "WORKER")];
     const app = await db.careerApplication.create({ data: { workerId: wa.id, pendingWorkerId: wa.id } });

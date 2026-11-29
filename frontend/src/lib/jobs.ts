@@ -65,6 +65,8 @@ export interface Posting {
   integrity: { ok: boolean; problems: string[] } | null;
   open: boolean;
   termsJson?: string;
+  /** drafts in GET /employer/postings: their sponsored createJob requests as recorded (oldest first) */
+  depositAttempts?: { relayId: number; status: string; txHash: string | null; requestedAt: string }[];
 }
 
 export interface Conditions {

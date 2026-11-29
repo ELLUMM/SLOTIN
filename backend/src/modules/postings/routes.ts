@@ -16,8 +16,14 @@
  *   POST /postings                        { workplaceId, title, wage, workStart, workEnd, externalMonthsMin,
  *                                           slotinCountMin?, combine?, workLocation?, breakMinutes?, duties? }
  *                                           -> draft + createJob values
- *   POST /postings/:id/activate           { txHash } (JobCreated of this posting in that transaction)
- *   GET  /employer/postings               own postings (drafts included)
+ *   POST /postings/:id/activate           { txHash } (JobCreated of this posting in that transaction; the
+ *                                           draft is linked to its earliest valid FUNDED job, deposit.ts)
+ *   POST /postings/:id/recover            no body: finds the draft's deposit on chain and links it (idempotent):
+ *                                           ACTIVE / PENDING (in flight or confirming) / NOT_DEPOSITED (safe to
+ *                                           deposit) / EXPIRED (work started) / BLOCKED (jobs not activatable)
+ *   GET  /employer/postings               own postings (drafts included, with their deposit attempts from the DB)
+ *   GET  /employer/unlinked-jobs          own on-chain jobs linked to no posting that still hold a deposit, with
+ *                                           the refund the contract allows now (cancelJob / expireJob)
  *   GET  /postings/:id/applications       applicants with their current qualification
  *   POST /postings/:id/hire-check         { workerId } re-verification right before hireWorker
  * Worker (WORKER + linked wallet):
@@ -45,6 +51,7 @@ import type { JobPosting } from "../../generated/prisma/client.ts";
 import { AppError } from "../../http/errors.js";
 import { idParam, invalidState, iso, isUniqueViolation, notFound, parse, type ReviewDeps, text } from "../common.js";
 import { requireApprovedWorkplace } from "../workplaces/service.js";
+import { chainView, draftAttempts, draftDeposit, draftTermsHash, judgeJobs, recoverDraft, type RecoverResult } from "./deposit.js";
 
 export interface PostingDeps extends ReviewDeps {
   jobs: JobChain;
@@ -52,7 +59,11 @@ export interface PostingDeps extends ReviewDeps {
   /** trade history reads for the SlotIn condition (absent only in tests without a chain) */
   history?: HistoryChain;
   confirmations: number;
+  /** re-checks an unclear relay outcome (relay service; absent without sponsoring) */
+  refreshRelay?: (r: import("../../generated/prisma/client.ts").RelayRequest) => Promise<import("../../generated/prisma/client.ts").RelayRequest>;
 }
+
+const FINISHED = ["PAID", "CANCELLED", "REFUNDED"];
 
 const uintString = z.union([z.string().regex(/^(0|[1-9][0-9]{0,77})$/), z.number().int().nonnegative()]).transform(String);
 const createBody = z
@@ -94,6 +105,13 @@ export function conditionCopyProblems(p: Pick<JobPosting, "externalMonthsMin" | 
 export function requireQualified(q: Qualification, who: string): void {
   if (q.verdict === "UNVERIFIABLE") throw new AppError(503, "QUALIFICATION_UNVERIFIABLE", `${who} qualification could not be verified on-chain now; try again later`);
   if (q.verdict === "NOT_QUALIFIED") throw new AppError(409, "NOT_QUALIFIED", `${who} do(es) not meet the conditions of this posting (${q.reason})`);
+}
+
+/** The error of an activation that could not link (same states as POST /postings/:id/recover). */
+function recoverError(r: RecoverResult): AppError {
+  if (r.state === "PENDING") return new AppError(409, "TX_PENDING", `Waiting: ${r.reason}`);
+  if (r.state === "EXPIRED") return new AppError(409, "DRAFT_EXPIRED", r.reason);
+  return invalidState(r.reason);
 }
 
 /** Judges one worker for one posting with a reader of this request. */
@@ -157,6 +175,12 @@ export function postingRoutes(deps: PostingDeps): Router {
     if (problems.length > 0) throw new AppError(409, "TERMS_INTEGRITY_FAILED", `Posting terms do not match the chain: ${problems.join(", ")}`);
     if (job.status !== "FUNDED" || (await chainRead(() => jobs.latestBlockTime())) >= job.workStart) throw invalidState("This posting is not recruiting");
     return { p, job };
+  }
+
+  async function ownPosting(userId: number, id: number) {
+    const p = await db.jobPosting.findUnique({ where: { id }, include: { workplace: true } });
+    if (p === null || p.workplace.ownerId !== userId) throw notFound();
+    return p;
   }
 
   // ------------------------------------------------------------------------------------- employer
@@ -241,26 +265,92 @@ export function postingRoutes(deps: PostingDeps): Router {
     problems.push(...conditionCopyProblems(p, doc));
     if (problems.length > 0) throw new AppError(409, "TERMS_INTEGRITY_FAILED", `The job does not match the posting: ${[...new Set(problems)].join(", ")}`);
     if (job.status !== "FUNDED") throw invalidState(`The job is ${job.status}, not FUNDED`);
-    try {
-      const done = await db.jobPosting.updateMany({ where: { id, chainJobId: null }, data: { chainJobId: ev.jobId.toString(), createTxHash: txHash.toLowerCase(), activatedAt: new Date(deps.now()) } });
-      if (done.count !== 1) throw invalidState("This posting is already active");
-    } catch (e) {
-      if (isUniqueViolation(e)) throw new AppError(409, "JOB_ALREADY_LINKED", "This job is linked to another posting");
-      throw e;
+    // the same rule as recovery: the earliest valid FUNDED job of the draft (normally this one), before workStart
+    const r = await recoverDraft(deps, p, user.walletAddress!, [{ jobId: ev.jobId, txHash: txHash.toLowerCase(), blockNumber: receipt.blockNumber, confirmations: receipt.confirmations, event: ev }]);
+    if (r.state !== "ACTIVE") throw recoverError(r);
+    res.json({ posting: await view(await db.jobPosting.findUniqueOrThrow({ where: { id } }), { terms: true }), recovery: r });
+  });
+
+  router.post("/postings/:id/recover", ...employer, async (req, res) => {
+    const user = currentUser(res);
+    const p = await ownPosting(user.id, idParam(req));
+    if (p.chainJobId === null) {
+      const { approved } = await requireApprovedWorkplace(deps, user, p.workplaceId);
+      if (docOf(p).workCategoryCode !== String(approved.workCategoryCode)) throw new AppError(409, "WORK_CATEGORY_MISMATCH", "The workplace's approved industry changed");
     }
-    res.json({ posting: await view(await db.jobPosting.findUniqueOrThrow({ where: { id } }), { terms: true }) });
+    const r = await recoverDraft(deps, p, user.walletAddress!);
+    res.json({ recovery: r, posting: await view(await db.jobPosting.findUniqueOrThrow({ where: { id: p.id } }), { terms: true }) });
+  });
+
+  router.get("/employer/unlinked-jobs", ...employer, async (_req, res) => {
+    const user = currentUser(res);
+    const wallet = user.walletAddress!;
+    const chain = await chainView(jobs, wallet);
+    const own = await db.jobPosting.findMany({ where: { workplace: { ownerId: user.id } } });
+    const byHash = new Map(own.map((p) => [draftTermsHash(p), p]));
+    // a draft's link candidate (activation will link it) is not "unlinked": it is the deposit in progress
+    const reserved = new Set<string>();
+    for (const p of own.filter((x) => x.chainJobId === null)) {
+      const d = await draftDeposit(deps, p, wallet, chain);
+      if (d.jobs.length === 0 || d.expired) continue;
+      const { confirmed } = await judgeJobs(deps, p, wallet, d);
+      const pick = confirmed.find((j) => j.problems.length === 0 && j.linkedTo === null && j.job.status === "FUNDED");
+      if (pick !== undefined) reserved.add(pick.jobId.toString());
+    }
+    const out = [];
+    let finished = 0;
+    let confirming = 0;
+    for (const e of chain.created) {
+      const id = e.jobId.toString();
+      if (reserved.has(id)) continue;
+      if (chain.head.number - e.blockNumber + 1 < deps.confirmations) {
+        confirming++; // shown once confirmed (it may still become a draft's link)
+        continue;
+      }
+      if ((await db.jobPosting.findUnique({ where: { chainJobId: id }, select: { id: true } })) !== null) continue;
+      const job = await chainRead(() => jobs.getJob(e.jobId));
+      if (!same(job.employer, wallet)) continue;
+      if (FINISHED.includes(job.status)) {
+        finished++; // the deposit was already paid out or returned: nothing to recover
+        continue;
+      }
+      const p = byHash.get(e.termsHash);
+      const started = chain.head.timestamp >= job.workStart;
+      const reason = p === undefined ? "UNKNOWN_TERMS" : started && p.chainJobId === null ? "DRAFT_EXPIRED" : p.chainJobId !== null || [...reserved].some((r) => chain.created.find((c) => c.jobId.toString() === r)?.termsHash === e.termsHash) ? "DUPLICATE" : "NOT_ACTIVATABLE";
+      const action = job.status === "FUNDED" || job.status === "OFFERED" ? (started ? "expireJob" : "cancelJob") : null;
+      out.push({
+        jobId: id,
+        txHash: e.txHash,
+        blockNumber: e.blockNumber,
+        status: job.status,
+        wage: job.wage.toString(),
+        workStart: job.workStart.toString(),
+        workEnd: job.workEnd.toString(),
+        postingId: p?.id ?? null,
+        postingTitle: p?.title ?? null,
+        postingActive: p !== undefined && p.chainJobId !== null,
+        reason,
+        action,
+      });
+    }
+    res.json({ jobs: out, finished, confirming, chainTime: chain.head.timestamp.toString(), latestBlock: chain.head.number });
   });
 
   router.get("/employer/postings", ...employer, async (_req, res) => {
-    const rows = await db.jobPosting.findMany({ where: { workplace: { ownerId: currentUser(res).id } }, orderBy: { id: "desc" } });
-    res.json({ postings: await Promise.all(rows.map((p) => view(p))) });
+    const user = currentUser(res);
+    const rows = await db.jobPosting.findMany({ where: { workplace: { ownerId: user.id } }, orderBy: { id: "desc" } });
+    res.json({
+      postings: await Promise.all(
+        rows.map(async (p) => {
+          const v = await view(p);
+          if (p.chainJobId !== null) return v;
+          // drafts: their sponsored deposit attempts as recorded (DB only; the screen recovers drafts with one)
+          const attempts = (await draftAttempts(db, user.walletAddress!, draftTermsHash(p))).map((r) => ({ relayId: r.id, status: r.status, txHash: r.txHash, requestedAt: r.requestedAt.toISOString() }));
+          return { ...v, depositAttempts: attempts };
+        }),
+      ),
+    });
   });
-
-  async function ownPosting(userId: number, id: number) {
-    const p = await db.jobPosting.findUnique({ where: { id }, include: { workplace: true } });
-    if (p === null || p.workplace.ownerId !== userId) throw notFound();
-    return p;
-  }
 
   router.get("/postings/:id/applications", ...employer, async (req, res) => {
     const p = await ownPosting(currentUser(res).id, idParam(req));

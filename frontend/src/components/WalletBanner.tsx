@@ -3,12 +3,72 @@
  * missing, the current MetaMask account is not the linked wallet or the network is not the expected chain.
  * Nothing is shown when everything matches (the header already shows the linked wallet). Reads eth_accounts
  * only (no connection prompt) and follows accountsChanged / chainChanged.
+ *
+ * Below it: the signed-in user's sponsored requests whose outcome is not known yet (also after a reload or a new
+ * login), with a button that checks them again on the server (never re-sends).
  */
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
+import { useSession } from "../App.tsx";
+import { api } from "../lib/api.ts";
 import { shortAddr } from "../lib/format.ts";
+import { CHAIN_UPDATED_EVENT, type RelayView } from "../lib/relay.ts";
+
+const UNFINISHED = ["RECEIVED", "SUBMITTED", "UNKNOWN"];
+const UNATTRIBUTED = "outcome unknown: the forwarder nonce was used";
+
+function PendingRelays() {
+  const { user } = useSession();
+  const [rows, setRows] = useState<RelayView[]>([]);
+  const [busy, setBusy] = useState(false);
+  const sponsored = user !== null && user.role !== "ADMIN" && user.walletAddress !== null;
+  const load = () =>
+    api<{ requests: RelayView[] }>("GET", "/relay/requests").then(
+      (r) => setRows(r.requests.filter((x) => UNFINISHED.includes(x.status) && Date.now() - new Date(x.requestedAt).getTime() < 24 * 3600 * 1000)),
+      () => setRows([]), // informational only: nothing to show when it cannot be read
+    );
+  useEffect(() => {
+    if (!sponsored) return;
+    load();
+    const onChain = () => void load();
+    window.addEventListener(CHAIN_UPDATED_EVENT, onChain);
+    return () => window.removeEventListener(CHAIN_UPDATED_EVENT, onChain);
+  }, [user?.id, sponsored]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!sponsored || rows.length === 0) return null;
+  const recheck = async () => {
+    setBusy(true);
+    try {
+      for (const r of rows) await api("GET", `/relay/requests/${r.id}`);
+    } catch {
+      /* shown again as unfinished */
+    } finally {
+      await load();
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="notice info row" role="status">
+      <span>
+        결과를 확인 중인 대납 요청:{" "}
+        {rows.map((r) => `#${r.id} ${r.function}${r.failureReason?.startsWith(UNATTRIBUTED) ? "(결과 확인 불가 — 다시 보내기 전에 거래 상태를 확인하세요)" : r.txHash ? `(tx ${shortAddr(r.txHash)})` : ""}`).join(", ")} · 자동으로 다시 보내지 않습니다.
+      </span>
+      <button type="button" className="btn small" disabled={busy} onClick={recheck}>
+        결과 확인
+      </button>
+    </div>
+  );
+}
 
 export function WalletBanner({ linked, chainId }: { linked: string | null; chainId?: number }) {
+  return (
+    <>
+      <WalletWarning linked={linked} {...(chainId === undefined ? {} : { chainId })} />
+      <PendingRelays />
+    </>
+  );
+}
+
+function WalletWarning({ linked, chainId }: { linked: string | null; chainId?: number }) {
   const [account, setAccount] = useState<string | null>(null);
   const [chain, setChain] = useState<number | null>(null);
   useEffect(() => {
